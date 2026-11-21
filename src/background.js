@@ -307,18 +307,24 @@ function markTranslatablePageText() {
   const root = candidates.sort((a, b) => score(b) - score(a))[0] || document.body;
   const token = Math.random().toString(36).slice(2, 9);
   const items = [];
-  let total = 0;
-  for (const node of root.querySelectorAll("h1,h2,h3,p,li,blockquote")) {
+  // HN stores the first paragraph as direct text inside these containers.
+  const hnSelector = ".titleline > a:first-child,.toptext,.commtext";
+  const isHN = location.hostname === "news.ycombinator.com" || !!document.querySelector("#hnmain .commtext");
+  const nodes = isHN ? document.querySelectorAll(hnSelector) : root.querySelectorAll("h1,h2,h3,p,li,blockquote");
+  for (const node of nodes) {
     if (node.closest("nav,header,footer,aside,form,[aria-hidden=true]") || !node.getClientRects().length) continue;
     if (node.parentElement?.closest("p,li,blockquote")) continue;
     const text = (node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
     const codeLength = [...node.querySelectorAll("code,pre")].reduce((sum, code) => sum + (code.textContent || "").trim().length, 0);
     if (codeLength > text.length / 2) continue;
-    if (text.length < 20 || total + text.length > 30000 || items.length >= 50) continue;
+    if (!text) continue;
     const id = `hncn-${token}-${items.length}`;
     node.setAttribute("data-hncn-translate-id", id);
-    items.push({ id, text: text.slice(0, 3000) });
-    total += text.length;
+    // Bound individual requests, never the amount of page content translated.
+    const characters = Array.from(text);
+    for (let start = 0; start < characters.length; start += 3000) {
+      items.push({ id, text: characters.slice(start, start + 3000).join("") });
+    }
   }
   return { items, finalUrl: location.href, title: document.title };
 }
@@ -382,8 +388,16 @@ function showInlineTranslations(items, labels) {
   `;
   document.documentElement.append(style);
 
-  let applied = 0;
+  // Long sources have several chunks sharing one source id.
+  const grouped = new Map();
   for (const item of items) {
+    if (typeof item.translation !== "string") continue;
+    if (!grouped.has(item.id)) grouped.set(item.id, []);
+    grouped.get(item.id).push(item.translation);
+  }
+  let applied = 0;
+  for (const [id, chunks] of grouped) {
+    const item = { id, translation: chunks.join("\n\n") };
     const source = document.querySelector(`[data-hncn-translate-id="${CSS.escape(String(item.id))}"]`);
     if (!source || typeof item.translation !== "string") continue;
     const translation = document.createElement("span");

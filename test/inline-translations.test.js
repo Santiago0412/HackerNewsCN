@@ -118,6 +118,26 @@ for (const width of [1440, 500]) {
                 check(translation.scrollWidth <= translation.clientWidth + 1, "Long URLs must wrap at font size " + size);
               });
             }
+            // HN first paragraphs are direct text, not <p> elements. Include a
+            // long opening post and enough comments to exceed the old limits.
+            document.body.innerHTML = '<table id="hnmain"><tbody><tr class="athing"><td><span class="titleline"><a href="#story">Show HN: Yogurt</a></span></td></tr><tr><td class="toptext"></td></tr>' +
+              Array.from({ length: 118 }, (_, index) => '<tr><td><div class="commtext">First paragraph ' + index + '<p>Second paragraph</p></div></td></tr>').join("") + '</tbody></table>';
+            const post = document.querySelector(".toptext");
+            post.textContent = "Long opening post. ".repeat(2000) + "END OF POST";
+            document.querySelector(".commtext").textContent = "So true";
+            const expected = [...document.querySelectorAll(".titleline > a,.toptext,.commtext")].map((node) => node.innerText.replace(/\\s+/g, " ").trim());
+            const hnPage = markTranslatablePageText();
+            const groups = new Map();
+            hnPage.items.forEach(({ id, text }) => {
+              check(Array.from(text).length <= 3000, "Long text must be chunked");
+              groups.set(id, (groups.get(id) || "") + text);
+            });
+            check(JSON.stringify([...groups.values()]) === JSON.stringify(expected), "Every HN title, post and comment must be extracted in full");
+            check(hnPage.items.some((item) => item.text === "So true"), "Short comments must not be skipped");
+            const hnResult = showInlineTranslations(hnPage.items.map(({ id, text }) => ({ id, translation: text })), labels);
+            check(hnResult.applied === 120, "Each HN source must have exactly one translation");
+            check(post.nextElementSibling.textContent.includes("END OF POST"), "The end of long posts must be rendered");
+            check(document.querySelectorAll("[data-hncn-inline-translation]").length === 120, "Chunk translations must be combined");
             document.body.dataset.hncnTest = "passed";
           } catch (error) {
             document.getElementById("test-result").textContent = error.stack;
@@ -135,3 +155,62 @@ for (const width of [1440, 500]) {
     }
   });
 }
+
+test("HN toolbar translates the whole discussion and retries only unfinished comments", { skip: !chrome }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "hncn-content-"));
+  try {
+    const content = await readFile(new URL("../src/content.js", import.meta.url), "utf8");
+    const file = join(directory, "fixture.html");
+    await writeFile(file, `<!doctype html><meta charset="utf-8">
+      <span class="pagetop">Hacker News</span>
+      <table><tr class="athing"><td><span class="titleline"><a>Show HN: Yogurt</a></span></td></tr></table>
+      <div class="toptext">Opening post<p>Last paragraph</p></div>
+      <div class="commtext">So true</div><div class="commtext">Retry this comment</div>
+      <pre id="test-result"></pre>
+      <script>
+        const requests = [];
+        let fail = true;
+        const longPost = "Long post. ".repeat(600) + "END";
+        document.querySelector(".toptext").textContent = longPost;
+        window.chrome = { runtime: { sendMessage(message, callback) {
+          if (message.type === "GET_PUBLIC_SETTINGS") return callback({ ok: true, settings: { targetLanguage: "zh-CN", autoTranslateTitles: true } });
+          requests.push(message.texts);
+          if (fail && message.texts.includes("Retry this comment")) { fail = false; return callback({ ok: false, error: "Temporary failure" }); }
+          callback({ ok: true, translations: message.texts.map((text) => "译：" + text) });
+        } } };
+        ${content}
+        (async () => {
+          const check = (condition, message) => { if (!condition) throw new Error(message); };
+          const settle = async () => { for (let index = 0; index < 100; index++) await Promise.resolve(); };
+          try {
+            await settle();
+            check(requests.length === 1, "Automatic translation should still translate only titles");
+            const translate = document.querySelector('[data-action="translate"]');
+            translate.click();
+            await settle();
+            check(document.querySelectorAll(".hncn-comment-translation").length === 2, "Post and first comment should survive a later failure");
+            check(document.querySelector(".hncn-status").textContent === "Temporary failure", "Failure must be visible");
+            check(requests[1].join("") === longPost && requests[1].every((text) => text.length <= 3000), "Long posts must be translated in full using bounded chunks");
+            const count = requests.length;
+            translate.click();
+            await settle();
+            check(requests.length === count + 1, "Retry must only request the unfinished comment");
+            check(document.querySelectorAll(".hncn-comment-translation").length === 3, "All content must be translated without duplicates");
+            document.querySelector('[data-action="toggle"]').click();
+            check([...document.querySelectorAll(".hncn-comment-translation")].every((node) => node.hidden), "Toggle must include post and comment translations");
+            document.querySelector('[data-action="toggle"]').click();
+            check([...document.querySelectorAll(".hncn-comment-translation")].every((node) => !node.hidden), "Toggle must restore translations");
+            document.body.dataset.hncnTest = "passed";
+          } catch (error) { document.getElementById("test-result").textContent = error.stack; }
+        })();
+      </script>`);
+    const { stdout } = await promisify(execFile)(chrome, [
+      "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+      "--disable-background-networking", "--disable-sync",
+      `--user-data-dir=${join(directory, "profile")}`, "--dump-dom", pathToFileURL(file).href
+    ], { timeout: 30000, maxBuffer: 1024 * 1024 });
+    assert.ok(stdout.includes('data-hncn-test="passed"'), stdout.match(/<pre id="test-result">([\s\S]*?)<\/pre>/)?.[1] || "Browser checks did not run");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

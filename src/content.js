@@ -27,6 +27,8 @@
   let messages = EN;
   let showTranslation = true;
   const titleRecords = [];
+  const commentRecords = [];
+  let pageBusy = false;
 
   init().catch((error) => showNotice(error.message, true));
 
@@ -55,7 +57,7 @@
     bar.innerHTML = `<span class="hncn-separator"> | </span><button data-action="translate">${escapeHtml(text("translateThisPage"))}</button><button data-action="toggle">${escapeHtml(text("translationOriginal"))}</button><button data-action="settings">${escapeHtml(text("settings"))}</button><span class="hncn-status" aria-live="polite"></span>`;
     bar.addEventListener("click", (event) => {
       const action = event.target.dataset.action;
-      if (action === "translate") translateTitles();
+      if (action === "translate") translatePage();
       if (action === "toggle") toggleLanguage();
       if (action === "settings") chrome.runtime.openOptionsPage();
     });
@@ -69,7 +71,7 @@
     });
   }
 
-  async function translateTitles() {
+  async function translateTitles(propagateError = false) {
     const untranslated = titleRecords.filter((record) => !record.translation);
     if (!untranslated.length) return showNotice(text("titlesTranslated"));
     setBusy(true, text("translatingCount", { count: untranslated.length }));
@@ -79,7 +81,29 @@
       showNotice(text("translatedCount", { count: translations.length }));
     } catch (error) {
       showNotice(error.message, true);
+      if (propagateError) throw error;
     } finally {
+      setBusy(false);
+    }
+  }
+
+  async function translatePage() {
+    if (pageBusy) return;
+    pageBusy = true;
+    setBusy(true);
+    try {
+      await translateTitles(true);
+      setBusy(true);
+      const pending = commentRecords.filter((record) => !record.translation);
+      for (const [index, record] of pending.entries()) {
+        showNotice(text("translatingCount", { count: pending.length - index }));
+        await translateComment(record);
+      }
+      showNotice(text("translatedCount", { count: titleRecords.filter((record) => record.translation).length + commentRecords.filter((record) => record.translation).length }));
+    } catch (error) {
+      showNotice(error.message, true);
+    } finally {
+      pageBusy = false;
       setBusy(false);
     }
   }
@@ -106,6 +130,7 @@
       if (translatedNode) translatedNode.hidden = !showTranslation;
       else record.link.textContent = showTranslation ? record.translation : record.text;
     });
+    commentRecords.forEach((record) => { if (record.node) record.node.hidden = !showTranslation; });
   }
 
   function applyTopics() {
@@ -133,29 +158,47 @@
   }
 
   function addCommentButtons() {
-    document.querySelectorAll(".commtext").forEach((comment) => {
-      if (!comment.textContent.trim()) return;
+    document.querySelectorAll(".toptext,.commtext").forEach((comment) => {
+      const source = comment.innerText.trim();
+      if (!source) return;
       const button = document.createElement("button");
       button.className = "hncn-comment-button";
       button.textContent = text("translateInto", { language: settings.targetLanguageLabel || "" });
-      button.addEventListener("click", async () => {
-        button.disabled = true;
-        button.textContent = text("translating");
-        try {
-          const [translated] = await requestTranslation([comment.innerText.trim()]);
-          const node = document.createElement("div");
-          node.className = "hncn-comment-translation";
-          node.textContent = translated;
-          comment.after(node);
-          button.remove();
-        } catch (error) {
-          button.disabled = false;
-          button.textContent = text("retryTranslation");
-          showNotice(error.message, true);
-        }
-      });
+      const record = { comment, text: source, button };
+      commentRecords.push(record);
+      button.addEventListener("click", () => translateComment(record).catch((error) => showNotice(error.message, true)));
       comment.after(button);
     });
+  }
+
+  async function translateComment(record) {
+    if (record.translation) return;
+    if (record.pending) return record.pending;
+    record.button.disabled = true;
+    record.button.textContent = text("translating");
+    record.pending = (async () => {
+      try {
+        const characters = Array.from(record.text);
+        const chunks = [];
+        for (let start = 0; start < characters.length; start += 3000) chunks.push(characters.slice(start, start + 3000).join(""));
+        const translated = (await requestTranslation(chunks)).join("\n\n");
+        const node = document.createElement("div");
+        node.className = "hncn-comment-translation";
+        node.textContent = translated;
+        node.hidden = !showTranslation;
+        record.comment.after(node);
+        record.node = node;
+        record.translation = translated;
+        record.button.remove();
+      } catch (error) {
+        record.button.disabled = false;
+        record.button.textContent = text("retryTranslation");
+        throw error;
+      } finally {
+        record.pending = null;
+      }
+    })();
+    return record.pending;
   }
 
   function requestTranslation(texts) {
