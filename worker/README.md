@@ -8,7 +8,7 @@ Cloudflare Worker that proxies OpenAI-compatible chat completions to DeepSeek. T
 
 - `POST /v1/chat/completions` (and `POST /chat/completions`) forwards to `https://api.deepseek.com/chat/completions`.
 - Requires header `X-Install-Id` (UUID). The extension generates one UUID per install and stores it in `chrome.storage.local`. `chrome.runtime.id` is not used, because every install of a store build shares it.
-- Allows `Origin: chrome-extension://…`, a missing `Origin`, or `Origin: null`. Any other origin is rejected. That covers MV3 extension pages and the service worker without accepting ordinary websites.
+- Allows `Origin: chrome-extension://…`, `Origin: moz-extension://…`, a missing `Origin`, or `Origin: null`. Any other origin is rejected. That covers Chrome and Firefox extension pages and background contexts without accepting ordinary websites. Origin checking is a browser-side CORS boundary, not authentication of a particular extension; non-browser clients can forge it.
 - Injects `Authorization: Bearer $DEEPSEEK_API_KEY` on the upstream call. Client `Authorization` headers are ignored.
 - Forces the model to `deepseek-v4-flash`, `stream: false`, and `max_tokens` ≤ 4096. Tool calls are dropped so the shared key cannot be pointed at a more expensive model or at DeepSeek's Search/Fetch tools.
 - Records estimated spend per install id per UTC day in KV. The cap is the single constant `DAILY_CAP_CNY = 0.10` in `src/pricing.js`. Over the cap, the Worker returns HTTP 429:
@@ -113,6 +113,8 @@ Expect `{"ok":true,"service":"hncn-gateway"}`. A chat call without `X-Install-Id
 1. Set `HOSTED_GATEWAY_URL` in `src/lib/settings.js` to the origin only, for example `https://hncn-gateway.<account>.workers.dev`. No path and no API key.
 2. Set `host_permissions` in `manifest.json` to `https://<same-host>/*`.
 3. Reload the unpacked extension. Hosted mode calls `HOSTED_GATEWAY_URL + "/v1/chat/completions"` with `X-Install-Id` and without a user API key.
+
+When upgrading an existing gateway for Firefox support, redeploy this Worker so its origin checks and CORS headers accept `moz-extension://…`. Otherwise the Firefox build can receive HTTP 403 even though the Chrome build still works. Both extension builds derive their host permissions from the root `manifest.json`; rebuild after changing the gateway host.
 
 Until those two placeholders are replaced, hosted mode cannot succeed. Bring-your-own-key mode does not use the Worker.
 

@@ -1,6 +1,7 @@
 # 打包产物
 hncn-extension.zip
 *.zip
+dist/
 
 # 依赖与系统文件
 node_modules/

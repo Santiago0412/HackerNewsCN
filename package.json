@@ -6,7 +6,11 @@
   "scripts": {
     "test": "node --test",
     "check": "node scripts/check-extension.mjs",
-    "build": "npm run check",
-    "pack": "npm run check && rm -f hncn-extension.zip && zip -rq hncn-extension.zip manifest.json src assets _locales -x '*.DS_Store' && echo 'Packed hncn-extension.zip'"
+    "build": "npm run check && node scripts/build-extension.mjs",
+    "build:chrome": "npm run check && node scripts/build-extension.mjs chrome",
+    "build:firefox": "npm run check && node scripts/build-extension.mjs firefox",
+    "pack": "npm run check && node scripts/pack-extension.mjs",
+    "pack:chrome": "npm run check && node scripts/pack-extension.mjs chrome",
+    "pack:firefox": "npm run check && node scripts/pack-extension.mjs firefox"
   }
 }

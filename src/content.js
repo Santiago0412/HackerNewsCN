@@ -52,7 +52,20 @@
     const host = document.querySelector(".pagetop") || document.querySelector("body");
     const bar = document.createElement("span");
     bar.className = "hncn-toolbar";
-    bar.innerHTML = `<span class="hncn-separator"> | </span><button data-action="translate">${escapeHtml(text("translateThisPage"))}</button><button data-action="toggle">${escapeHtml(text("translationOriginal"))}</button><button data-action="settings">${escapeHtml(text("settings"))}</button><span class="hncn-status" aria-live="polite"></span>`;
+    const separator = document.createElement("span");
+    separator.className = "hncn-separator";
+    separator.textContent = " | ";
+    bar.append(separator);
+    for (const [action, key] of [["translate", "translateThisPage"], ["toggle", "translationOriginal"], ["settings", "settings"]]) {
+      const button = document.createElement("button");
+      button.dataset.action = action;
+      button.textContent = text(key);
+      bar.append(button);
+    }
+    const status = document.createElement("span");
+    status.className = "hncn-status";
+    status.setAttribute("aria-live", "polite");
+    bar.append(status);
     bar.addEventListener("click", (event) => {
       const action = event.target.dataset.action;
       if (action === "translate") translateTitles();
@@ -182,7 +195,4 @@
     return String(messages[key] || EN[key] || key).replace(/\{(\w+)\}/g, (_match, name) => String(variables[name] ?? ""));
   }
 
-  function escapeHtml(value) {
-    return String(value).replace(/[&<>"']/g, (character) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[character]);
-  }
 })();
