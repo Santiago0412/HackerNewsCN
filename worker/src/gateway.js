@@ -19,7 +19,7 @@ export function isInstallId(value) {
 
 export function extensionOriginAllowed(origin) {
   if (!origin || origin === "null") return true;
-  return origin.startsWith("chrome-extension://");
+  return /^(chrome-extension|moz-extension):\/\/[^/]+$/.test(origin);
 }
 
 export function usageKey(installId, day) {
@@ -58,7 +58,7 @@ function corsHeaders(origin) {
     "Access-Control-Max-Age": "86400",
     Vary: "Origin"
   };
-  if (origin && origin.startsWith("chrome-extension://")) headers["Access-Control-Allow-Origin"] = origin;
+  if (origin && origin !== "null" && extensionOriginAllowed(origin)) headers["Access-Control-Allow-Origin"] = origin;
   return headers;
 }
 

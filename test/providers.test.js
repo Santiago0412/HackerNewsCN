@@ -134,7 +134,7 @@ test("askQuestion returns the model answer and surfaces API errors", async () =>
 test("hosted deepseek calls the gateway with an install id and no user key", () => {
   const settings = { provider: "deepseek", apiKey: "", useHostedGateway: true, model: "deepseek-v4-flash", installId: INSTALL_ID };
   const request = buildRequest(["Hello"], settings);
-  assert.equal(request.url, "https://hncn-gateway.example.workers.dev/v1/chat/completions");
+  assert.equal(request.url, "https://hncn-gateway.wupengfa007.workers.dev/v1/chat/completions");
   assert.equal(request.options.headers["X-Install-Id"], INSTALL_ID);
   assert.equal(request.options.headers.Authorization, undefined);
   assert.equal(JSON.parse(request.options.body).model, "deepseek-v4-flash");
@@ -154,7 +154,7 @@ test("deepseek with a user key stays on the official API", () => {
 test("hosted translation works without an api key and explains a daily quota error", async () => {
   const settings = { provider: "deepseek", apiKey: "", model: "deepseek-v4-flash", installId: INSTALL_ID };
   const okFetch = async (url, options) => {
-    assert.equal(url, "https://hncn-gateway.example.workers.dev/v1/chat/completions");
+    assert.equal(url, "https://hncn-gateway.wupengfa007.workers.dev/v1/chat/completions");
     assert.equal(options.headers.Authorization, undefined);
     assert.equal(options.headers["X-Install-Id"], INSTALL_ID);
     return new Response(JSON.stringify({ choices: [{ message: { content: '["你好"]' } }] }), { status: 200 });

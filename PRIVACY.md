@@ -51,7 +51,7 @@
 
 ### 权限用途
 - **storage / unlimitedStorage**：本地保存设置、自备的 API Key、随机 installId、收藏、笔记与翻译缓存；避免较长笔记和缓存受默认 10 MB 固定配额限制
-- **sidePanel**：在浏览器侧边栏展示多语言 AI 阅读器
+- **sidePanel（仅 Chrome）/ sidebar_action（Firefox）**：在浏览器侧边栏展示多语言 AI 阅读器
 - **scripting** 与可选的网站访问权限：仅当你主动点击「译当前页」、在侧边栏阅读某篇外链文章，或配置自定义模型 API 地址时，按需申请相应域名权限；用于读取/回填译文或直接调用你填写的模型接口，你可拒绝
 
 ### 你的控制权
@@ -59,6 +59,9 @@
 - 可随时把收藏与笔记导出为 Markdown 或 JSON
 - **卸载扩展会立即删除全部本地设置、收藏、笔记与缓存**
 - 自备的 API Key 不会离开本机，除非随翻译请求发送给你自己选择的服务商。托管模式没有用户 API Key 可发送
+
+### Firefox 数据传输声明
+Firefox 安装时声明 `websiteContent`（待翻译网页内容）、`personalCommunications`（主动输入的提问和笔记）、`bookmarksInfo`（主动用于 AI 问答或整理的收藏）和 `authenticationInfo`（自备 API Key，仅发给所选服务商）。这些类别说明功能可能发送的数据，不代表自动上传全部浏览记录或收藏。本地数据不在 Chrome 与 Firefox 之间自动同步；临时载入的 Firefox 扩展在重启后会移除，重要收藏请先导出。
 
 ### Chrome Web Store Limited Use
 本扩展对用户数据的使用遵守 Chrome Web Store User Data Policy 及其 Limited Use 要求：数据仅用于提供用户明确选择的阅读、翻译、收藏、笔记与 AI 整理功能；不会用于广告、画像、转售或与这些功能无关的用途；开发者及其他人工不会为了阅读内容而查看提示词。托管模式会把当次请求转到 DeepSeek，并保存额度计数。自备 Key 时，数据仅在实现用户主动请求的功能所必需时，发送给用户自行选择的模型服务商或文章来源网站。
@@ -115,7 +118,7 @@ This data is governed by the respective third parties' privacy policies (linked 
 
 ### Permissions
 - **storage / unlimitedStorage**: store settings, an optional API key, the random install id, bookmarks, notes, and translation cache locally without the fixed default 10 MB quota
-- **sidePanel**: show the multilingual AI reader in the browser side panel
+- **sidePanel (Chrome only) / sidebar_action (Firefox)**: show the multilingual AI reader in the browser sidebar
 - **scripting** and optional host access: requested only when you translate the current page, open an external article in the side panel, or configure a custom model API endpoint; used to read/inject translations or call the endpoint you entered, and may be refused
 
 ### Your control
@@ -126,6 +129,9 @@ This data is governed by the respective third parties' privacy policies (linked 
 
 ### Chrome Web Store Limited Use
 This extension's use of user data complies with the Chrome Web Store User Data Policy, including the Limited Use requirements. Data is used only to provide the reading, translation, bookmarking, note-taking, and AI organization features explicitly selected by the user. It is not used for advertising, profiling, resale, or unrelated purposes, and prompts are not kept for human review. Hosted mode forwards the current request to DeepSeek and stores a spend counter. With your own key, data is transferred only when necessary to fulfill a user-initiated request, to the model provider or article source you selected.
+
+### Firefox data transmission declaration
+Firefox declares `websiteContent` (content selected for translation), `personalCommunications` (questions and notes you submit), `bookmarksInfo` (saved content you choose for AI questions or organization), and `authenticationInfo` (your optional API key, sent only to your chosen provider). These categories do not mean the extension automatically uploads all history or bookmarks. Local data does not automatically sync between Chrome and Firefox. Temporarily loaded Firefox extensions are removed on restart; export important bookmarks first.
 
 ### Children's privacy
 This extension is not directed to children under 13 and does not knowingly collect their data.

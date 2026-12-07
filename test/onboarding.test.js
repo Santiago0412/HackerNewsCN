@@ -11,15 +11,16 @@ import { join } from "node:path";
 const chrome = [process.env.CHROME_PATH, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
   .find((path) => path && existsSync(path));
 
-test("first-run save stays visible while fields scroll, and saving opens the reader", { skip: !chrome && "Set CHROME_PATH to run browser layout checks" }, async () => {
+for (const namespace of ["chrome", "browser"]) {
+test(`first-run save stays visible and opens the reader with ${namespace} APIs`, { skip: !chrome && "Set CHROME_PATH to run browser layout checks" }, async () => {
   const directory = await mkdtemp(join(tmpdir(), "hncn-onboarding-"));
   const files = new Map();
-  for (const file of ["src/popup.html", "src/popup.css", "src/popup.js", "src/lib/article.js", "src/lib/settings.js", "src/lib/ui-i18n.js", "src/lib/library.js", "assets/logo.svg"]) {
+  for (const file of ["src/popup.html", "src/popup.css", "src/popup.js", "src/lib/browser.js", "src/lib/article.js", "src/lib/settings.js", "src/lib/ui-i18n.js", "src/lib/library.js", "assets/logo.svg"]) {
     files.set(`/${file}`, await readFile(new URL(`../${file}`, import.meta.url), "utf8"));
   }
   files.set("/src/popup.html", files.get("/src/popup.html").replace('<script type="module"', `<script>
     const stored = { uiScale: Number(new URLSearchParams(location.search).get("scale")) };
-    window.chrome = { storage: { local: {
+    window[${JSON.stringify(namespace)}] = { storage: { local: {
       get: async () => structuredClone(stored),
       set: async (value) => Object.assign(stored, structuredClone(value))
     } } };
@@ -78,7 +79,7 @@ test("first-run save stays visible while fields scroll, and saving opens the rea
             check(/0\.10/.test(get("onboardingGuide").textContent), "Hosted DeepSeek must explain the daily quota");
             button.click();
             await waitFor(() => get("onboarding").hidden);
-            const saved = await win.chrome.storage.local.get("settings");
+            const saved = await win[${JSON.stringify(namespace)}].storage.local.get("settings");
             check(saved.settings.setupCompleted && saved.settings.apiKey === "", "Hosted save must persist without a key");
             check(saved.settings.provider === "deepseek" && saved.settings.useHostedGateway === true, "Save must keep hosted DeepSeek");
             check(win.getComputedStyle(get("main")).display !== "none" && get("main").getBoundingClientRect().height > 0, "Reader must return after saving");
@@ -108,3 +109,4 @@ test("first-run save stays visible while fields scroll, and saving opens the rea
     await rm(directory, { recursive: true, force: true });
   }
 });
+}

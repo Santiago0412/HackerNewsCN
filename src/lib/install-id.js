@@ -5,7 +5,7 @@ export function isInstallId(value) {
 }
 
 export async function ensureInstallId(storage) {
-  const store = storage || globalThis.chrome?.storage?.local;
+  const store = storage || (globalThis.browser ?? globalThis.chrome)?.storage?.local;
   if (!store?.get || !store?.set) throw new Error("无法生成本机安装标识");
   const stored = await store.get("installId");
   if (isInstallId(stored?.installId)) return stored.installId;

@@ -4,16 +4,16 @@ import { ensureInstallId } from "./lib/install-id.js";
 import { DEFAULT_SETTINGS, normalizeSettings, toContentSettings } from "./lib/settings.js";
 import { articlePageNeedsInteraction, validateArticleUrl } from "./lib/article.js";
 import { createTranslator } from "./lib/ui-i18n.js";
+import { extensionApi as chrome, configureSidebar, restrictStorageAccess } from "./lib/browser.js";
 
 const cache = new TranslationCache(chrome.storage.local);
 const inFlight = new Map();
 
-chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
-chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => {});
+configureSidebar().catch(() => {});
+restrictStorageAccess().catch(() => {});
 ensureInstallId(chrome.storage.local).catch(() => {});
 
 chrome.runtime.onInstalled.addListener(async () => {
-  await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   const current = await chrome.storage.local.get("settings");
   if (!current.settings) await chrome.storage.local.set({ settings: DEFAULT_SETTINGS });
   await ensureInstallId(chrome.storage.local);
@@ -429,7 +429,23 @@ function showInlineTranslations(items, labels) {
     toolbar.id = "hncn-translation-toolbar";
     toolbar.style.cssText = "all:initial;position:fixed;right:18px;bottom:18px;z-index:2147483647";
     const shadow = toolbar.attachShadow({ mode: "open" });
-    shadow.innerHTML = `<style>:host{color-scheme:light dark}.bar{align-items:center;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);background:rgba(255,255,255,.92);border:1px solid rgba(40,35,31,.12);border-radius:999px;box-shadow:0 8px 28px rgba(35,28,23,.16),0 1px 3px rgba(35,28,23,.08);color:#37322e;display:flex;font:12px/1.2 system-ui,-apple-system,"PingFang SC",sans-serif;gap:2px;padding:4px}.status{align-items:center;display:flex;gap:7px;padding:0 8px 0 7px;white-space:nowrap}.dot{background:#ff5c1a;border-radius:50%;box-shadow:0 0 0 3px rgba(255,92,26,.12);display:block;flex:none;height:6px;width:6px}button{background:transparent;border:0;border-radius:999px;color:#9d3d17;cursor:pointer;font:inherit;font-weight:600;padding:7px 9px}button:hover{background:rgba(255,92,26,.09)}#remove{color:#77706a}@media(prefers-color-scheme:dark){.bar{background:rgba(37,35,33,.9);border-color:rgba(255,255,255,.13);box-shadow:0 8px 30px rgba(0,0,0,.35);color:#eee8e2}button{color:#ffad84}#remove{color:#bbb3ac}}</style><div class="bar"><span class="status"><i class="dot"></i>${escapeInlineHtml(labels.status)}</span><button id="toggle">${escapeInlineHtml(labels.hide)}</button><button id="remove">${escapeInlineHtml(labels.remove)}</button></div>`;
+    const style = document.createElement("style");
+    style.textContent = ":host{color-scheme:light dark}.bar{align-items:center;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);background:rgba(255,255,255,.92);border:1px solid rgba(40,35,31,.12);border-radius:999px;box-shadow:0 8px 28px rgba(35,28,23,.16),0 1px 3px rgba(35,28,23,.08);color:#37322e;display:flex;font:12px/1.2 system-ui,-apple-system,\"PingFang SC\",sans-serif;gap:2px;padding:4px}.status{align-items:center;display:flex;gap:7px;padding:0 8px 0 7px;white-space:nowrap}.dot{background:#ff5c1a;border-radius:50%;box-shadow:0 0 0 3px rgba(255,92,26,.12);display:block;flex:none;height:6px;width:6px}button{background:transparent;border:0;border-radius:999px;color:#9d3d17;cursor:pointer;font:inherit;font-weight:600;padding:7px 9px}button:hover{background:rgba(255,92,26,.09)}#remove{color:#77706a}@media(prefers-color-scheme:dark){.bar{background:rgba(37,35,33,.9);border-color:rgba(255,255,255,.13);box-shadow:0 8px 30px rgba(0,0,0,.35);color:#eee8e2}button{color:#ffad84}#remove{color:#bbb3ac}}";
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    const status = document.createElement("span");
+    status.className = "status";
+    const dot = document.createElement("i");
+    dot.className = "dot";
+    status.append(dot, labels.status);
+    bar.append(status);
+    for (const [id, label] of [["toggle", labels.hide], ["remove", labels.remove]]) {
+      const button = document.createElement("button");
+      button.id = id;
+      button.textContent = label;
+      bar.append(button);
+    }
+    shadow.append(style, bar);
     shadow.getElementById("toggle").addEventListener("click", (event) => {
       const translations = [...document.querySelectorAll("[data-hncn-inline-translation]")];
       const hidden = translations.some((node) => node.style.display === "none");
@@ -444,9 +460,6 @@ function showInlineTranslations(items, labels) {
   }
   return { applied };
 
-  function escapeInlineHtml(value) {
-    return String(value).replace(/[&<>"']/g, (character) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[character]);
-  }
 }
 
 function waitForTab(tabId, timeoutMs) {

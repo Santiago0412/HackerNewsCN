@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handleRequest, usageKey } from "../worker/src/gateway.js";
+import { extensionOriginAllowed, handleRequest, usageKey } from "../worker/src/gateway.js";
 import { DAILY_CAP_CNY, estimateSpendCny, utcDay } from "../worker/src/pricing.js";
 
 const INSTALL_ID = "123e4567-e89b-42d3-a456-426614174000";
@@ -55,6 +55,28 @@ test("health and extension preflight do not require a key", async () => {
   }), {});
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), "chrome-extension://abcdefghijklmnop");
+});
+
+test("Firefox extension origins can preflight and use the hosted gateway", async () => {
+  const origin = "moz-extension://123e4567-e89b-42d3-a456-426614174000";
+  const preflight = await handleRequest(new Request("https://gateway.example/v1/chat/completions", {
+    method: "OPTIONS", headers: { Origin: origin }
+  }), {});
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), origin);
+  const response = await handleRequest(chatRequest({ origin }), envWith(memoryKv()), async () =>
+    Response.json({ choices: [{ message: { content: "Hello" } }] }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), origin);
+});
+
+test("extension origin checks still reject websites and prefixed URLs", () => {
+  for (const origin of ["https://example.com", "https://moz-extension.example", "chrome-extension://id/https://evil.example", "moz-extension://id/", "moz-extension://"]) {
+    assert.equal(extensionOriginAllowed(origin), false, origin);
+  }
+  for (const origin of [undefined, "null", "chrome-extension://abcdefghijklmnop", "moz-extension://123e4567-e89b-42d3-a456-426614174000"]) {
+    assert.equal(extensionOriginAllowed(origin), true, origin);
+  }
 });
 
 test("rejects missing install ids and website origins", async () => {
