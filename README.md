@@ -1,6 +1,6 @@
 # Hacker News AI 阅读助手
 
-一个无需账号的 Chrome / Chromium 浏览器扩展。它直接增强 `news.ycombinator.com`：用用户自己的大模型 API 把标题、评论和文章翻译成所选目标语言，并可按兴趣突出或过滤新闻。
+一个无需账号、同时支持 Chrome / Chromium 114+ 和 Firefox 桌面版 140+ 的浏览器扩展。它直接增强 `news.ycombinator.com`：用用户自己的大模型 API 把标题、评论和文章翻译成所选目标语言，并可按兴趣突出或过滤新闻。
 
 界面使用统一的 HN 橙与暖灰视觉系统；Logo 延续 Hacker News 经典的白色 `Y` 标识。
 
@@ -34,12 +34,31 @@
 
 ## 安装
 
+### Chrome / Chromium
+
 1. 打开 Chrome 的 `chrome://extensions`。
 2. 开启右上角“开发者模式”。
 3. 选择“加载已解压的扩展程序”，选择本项目目录。
 4. 点击工具栏中的扩展图标。首次打开时选择目标语言即可开始，默认不需要 API Key。
 5. 想使用自己的 Key，或换成 OpenAI、Anthropic、Gemini、自定义接口时，打开“模型与话题设置”，粘贴 Key 后保存。
 6. 浏览器右侧会打开常驻的 HN 阅读器。
+
+也可运行 `npm run build:chrome`，在第 3 步加载 `dist/chrome/`。项目根目录的 `manifest.json` 仍是 Chrome 版，保留原来的开发方式。
+
+### Firefox 桌面版（140+）
+
+1. 运行 `npm run build:firefox`。
+2. 打开 `about:debugging#/runtime/this-firefox`，点击“临时载入附加组件”。
+3. 选择 `dist/firefox/manifest.json`，不要选择项目根目录的 Chrome manifest。
+4. 点击工具栏中的扩展图标打开侧边栏；首次打开时完成目标语言和模型设置。
+
+临时加载的扩展在 Firefox 重启后会移除。正式安装需要把 `hncn-firefox-extension.zip` 提交到 Mozilla Add-ons（公开发布或不公开分发）签名，安装签名后的 `.xpi`；未签名 ZIP 不能直接作为正式版安装。本次未覆盖 Firefox Android。
+
+两版共用同一套源码：Chrome 使用 MV3 service worker 与 `sidePanel`；Firefox 使用模块化后台脚本与 `sidebarAction`。Firefox 构建声明固定扩展 ID `hacker-news-ai-reader@hncn`，首次发布前如需修改，请改 `scripts/extension-manifest.mjs`，发布后保持稳定。
+
+Firefox 安装时会提示网页内容、用户输入、收藏和身份验证信息的数据传输权限，对应翻译/问答文本、主动选择的收藏与笔记、自备 API Key。声明不表示自动上传所有收藏或浏览记录；实际发送规则见 `PRIVACY.md`。
+
+**如果继续使用已部署的托管网关，必须重新部署本次 `worker/` 变更。** 网关现在接受 Firefox 的 `moz-extension://` Origin；旧网关可能对 Firefox 请求返回 403。使用自己的 Key 不受此部署步骤影响。
 
 托管额度约每天 ¥0.10。超出后翻译会提示改用自己的 Key，或等到次日 UTC 0 点。已经保存过设置的安装会保持原来的服务商和 Key，不会被改成托管模式。仓库里的网关地址 `https://hncn-gateway.example.workers.dev` 只是占位符，**不是**已经上线的服务；部署前按下一节替换。扩展包不包含 Worker，也不包含任何 API Key。声明式网络请求（declarativeNetRequest）不需要：扩展服务工作线程直接请求 `host_permissions` 里的网关域名。
 
@@ -79,9 +98,13 @@ npx wrangler deploy
 ```bash
 npm test
 npm run check
+npm run build
+npm run pack
 ```
 
-项目不依赖打包器或第三方运行库，整个目录可以直接作为未打包扩展加载。
+项目不依赖打包器或第三方运行库。`build` 生成 `dist/chrome/` 和 `dist/firefox/`；`pack` 分别生成 `hncn-extension.zip`（保留原 Chrome 文件名）和 `hncn-firefox-extension.zip`，打包命令需要系统提供 `zip`。也可用 `build:chrome`、`build:firefox`、`pack:chrome`、`pack:firefox` 单独处理一个浏览器。两种安装包都不包含测试、网关代码或密钥。
+
+Firefox 商店校验可运行 `npx web-ext lint --source-dir dist/firefox`（先构建；`web-ext` 仅为开发工具，不进入扩展）。
 
 ## 缓存设计
 

@@ -1,4 +1,5 @@
 import { articlePageNeedsInteraction } from "./lib/article.js";
+import { extensionApi as chrome } from "./lib/browser.js";
 import {
   LANGUAGE_CHOICES,
   MODEL_CHOICES,
@@ -170,8 +171,13 @@ function buildOnboarding() {
   $("onboardingCustomModel").value = settings.customModel || "";
   for (const [value, key] of Object.entries(TOPIC_KEYS)) {
     const node = document.createElement("label");
-    node.innerHTML = `<input type="checkbox" value="${value}"><span data-i18n="${key}">${t(key)}</span>`;
-    node.querySelector("input").checked = settings.topics?.includes(value) || false;
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = value;
+    input.checked = settings.topics?.includes(value) || false;
+    const label = createTextElement("span", t(key));
+    label.dataset.i18n = key;
+    node.append(input, label);
     $("onboardingTopics").append(node);
   }
   updateOnboardingLanguageFields();
@@ -186,7 +192,13 @@ function updateOnboardingGuide() {
   $("onboardingKeyOptional").hidden = !hostedChoice;
   if (custom) $("onboardingGuide").textContent = t("otherModelGuide");
   else if (hostedChoice) $("onboardingGuide").textContent = t("hostedQuotaNote");
-  else $("onboardingGuide").innerHTML = `${escapeText(t("noKey"))} <a href="${choice.keyUrl}" target="_blank" rel="noreferrer">${escapeText(t("openSite", { site: choice.keySite }))}</a>. ${escapeText(t("endpointAutomatic"))}`;
+  else {
+    const link = createTextElement("a", t("openSite", { site: choice.keySite }));
+    link.href = choice.keyUrl;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    $("onboardingGuide").replaceChildren(`${t("noKey")} `, link, `. ${t("endpointAutomatic")}`);
+  }
 }
 
 function updateOnboardingLanguageFields() {
@@ -330,7 +342,9 @@ function renderStories() {
     const meta = document.createElement("div");
     meta.className = "meta";
     const domain = story.url ? safeDomain(story.url) : "news.ycombinator.com";
-    meta.innerHTML = `<span>${escapeText(t("points", { count: t.number(story.score || 0) }))}</span><span>${escapeText(story.by || "")}</span><span>${relativeTime(story.time)}</span><span>${escapeText(domain)}</span>`;
+    for (const value of [t("points", { count: t.number(story.score || 0) }), story.by || "", relativeTime(story.time), domain]) {
+      meta.append(createTextElement("span", value));
+    }
     const discussion = document.createElement("button");
     discussion.className = "discussion-button";
     discussion.textContent = t("comments", { count: t.number(story.descendants || 0) });
@@ -394,10 +408,8 @@ async function openDiscussion(story) {
       if (storyText && storyBody) {
         storyBody.textContent = translations[0];
         commentOffset = 1;
-        const source = document.createElement("details");
+        const source = createOriginalDetails(t("viewOriginalPost"), storyText);
         source.className = "story-original";
-        source.innerHTML = `<summary>${escapeText(t("viewOriginalPost"))}</summary><p></p>`;
-        source.querySelector("p").textContent = storyText;
         $("discussionStory").append(source);
       }
       $("comments").replaceChildren();
@@ -496,44 +508,30 @@ async function translateCurrentPage() {
   }
 }
 
+async function requestBackground(message, fallbackError) {
+  const response = await chrome.runtime.sendMessage(message);
+  if (!response?.ok) throw new Error(response?.error || fallbackError);
+  return response;
+}
+
 function extractActivePage() {
-  return new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: "EXTRACT_ACTIVE_PAGE" }, (response) => {
-    if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-    else if (response?.ok) resolve(response);
-    else reject(new Error(response?.error || "当前网页正文提取失败"));
-  }));
+  return requestBackground({ type: "EXTRACT_ACTIVE_PAGE" }, "当前网页正文提取失败");
 }
 
 function applyActivePageTranslations(tabId, items) {
-  return new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: "APPLY_ACTIVE_PAGE_TRANSLATIONS", tabId, items }, (response) => {
-    if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-    else if (response?.ok) resolve(response);
-    else reject(new Error(response?.error || "无法在当前网页显示译文"));
-  }));
+  return requestBackground({ type: "APPLY_ACTIVE_PAGE_TRANSLATIONS", tabId, items }, "无法在当前网页显示译文");
 }
 
 function fetchArticle(url) {
-  return new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: "FETCH_ARTICLE", url }, (response) => {
-    if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-    else if (response?.ok) resolve(response);
-    else reject(new Error(response?.error || "文章读取失败"));
-  }));
+  return requestBackground({ type: "FETCH_ARTICLE", url }, "文章读取失败");
 }
 
 function renderArticle(url) {
-  return new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: "RENDER_ARTICLE", url }, (response) => {
-    if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-    else if (response?.ok) resolve(response);
-    else reject(new Error(response?.error || "后台渲染文章失败"));
-  }));
+  return requestBackground({ type: "RENDER_ARTICLE", url }, "后台渲染文章失败");
 }
 
 function renderArticleInteractively(url) {
-  return new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: "RENDER_ARTICLE_INTERACTIVE", url }, (response) => {
-    if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-    else if (response?.ok) resolve(response);
-    else reject(new Error(response?.error || "可见网页读取失败"));
-  }));
+  return requestBackground({ type: "RENDER_ARTICLE_INTERACTIVE", url }, "可见网页读取失败");
 }
 
 function extractArticle(html, finalUrl, fallbackTitle) {
@@ -616,9 +614,7 @@ function renderArticleBody(translations, originals) {
     paragraph.textContent = translation;
     $("articleContent").append(paragraph);
     if (originals[index] && originals[index] !== translation) {
-      const details = document.createElement("details");
-      details.innerHTML = `<summary>${escapeText(t("original"))}</summary><p></p>`;
-      details.querySelector("p").textContent = originals[index];
+      const details = createOriginalDetails(t("original"), originals[index]);
       $("articleContent").append(details);
     }
   });
@@ -668,9 +664,7 @@ function renderComment(comment, text, original = "") {
   body.textContent = text;
   content.append(meta, body);
   if (original && original !== text) {
-    const source = document.createElement("details");
-    source.innerHTML = `<summary>${escapeText(t("original"))}</summary><p></p>`;
-    source.querySelector("p").textContent = original;
+    const source = createOriginalDetails(t("original"), original);
     content.append(source);
   }
   node.append(avatar, content);
@@ -710,20 +704,20 @@ function returnFromDetail() {
   else showList();
 }
 
-function translate(texts) {
-  return new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: "TRANSLATE", texts }, (response) => {
-    if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-    else if (response?.ok) resolve(response.translations);
-    else reject(new Error(localizeBackendError(response?.error || t("translateFailed"))));
-  }));
+async function translate(texts) {
+  try {
+    return (await requestBackground({ type: "TRANSLATE", texts }, t("translateFailed"))).translations;
+  } catch (error) {
+    throw new Error(localizeBackendError(error.message));
+  }
 }
 
-function sendAsk(context, history) {
-  return new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: "ASK", context, history }, (response) => {
-    if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
-    else if (response?.ok) resolve(response.answer);
-    else reject(new Error(localizeBackendError(response?.error || t("followupFailed"))));
-  }));
+async function sendAsk(context, history) {
+  try {
+    return (await requestBackground({ type: "ASK", context, history }, t("followupFailed"))).answer;
+  } catch (error) {
+    throw new Error(localizeBackendError(error.message));
+  }
 }
 
 function createBookmarkButton(story) {
@@ -731,7 +725,7 @@ function createBookmarkButton(story) {
   button.type = "button";
   button.className = "bookmark-button";
   button.dataset.bookmarkId = String(story.id);
-  button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.8 4.2c0-.8.6-1.4 1.4-1.4h7.6c.8 0 1.4.6 1.4 1.4v16l-5.2-3.4-5.2 3.4v-16Z"/></svg>';
+  button.append(createActionIcon("bookmark"));
   button.addEventListener("click", (event) => {
     event.stopPropagation();
     toggleBookmark(story);
@@ -746,11 +740,13 @@ function createDetailActions(story) {
   const bookmark = document.createElement("button");
   bookmark.type = "button";
   bookmark.dataset.bookmarkId = String(story.id);
-  bookmark.innerHTML = `<svg class="bookmark-shape" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.8 4.2c0-.8.6-1.4 1.4-1.4h7.6c.8 0 1.4.6 1.4 1.4v16l-5.2-3.4-5.2 3.4v-16Z"/></svg><span>${escapeText(t("bookmark"))}</span>`;
+  const bookmarkIcon = createActionIcon("bookmark");
+  bookmarkIcon.classList.add("bookmark-shape");
+  bookmark.append(bookmarkIcon, createTextElement("span", t("bookmark")));
   bookmark.addEventListener("click", () => toggleBookmark(story));
   const note = document.createElement("button");
   note.type = "button";
-  note.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4Zm9-13 4 4"/></svg><span>${escapeText(t("note"))}</span>`;
+  note.append(createActionIcon("note"), createTextElement("span", t("note")));
   note.addEventListener("click", () => openNoteEditor(story));
   actions.append(bookmark, note);
   syncBookmarkButton(bookmark, String(story.id));
@@ -1054,7 +1050,7 @@ async function askFromChat(question) {
   conversation.push({ role: "user", content: value });
   addChatBubble("user", value);
   const pending = addChatBubble("ai", "", "loading");
-  pending.innerHTML = "<i></i><i></i><i></i>";
+  pending.replaceChildren(...Array.from({ length: 3 }, () => document.createElement("i")));
   $("chatThread").scrollTop = $("chatThread").scrollHeight;
   try {
     const context = scope === "library" ? buildLibraryContext(libraryItems) : currentReadingContext.text;
@@ -1212,10 +1208,29 @@ function localizeBackendError(message) {
   return t("translateFailed");
 }
 
-function escapeText(text) {
-  const span = document.createElement("span");
-  span.textContent = text;
-  return span.innerHTML;
+function createTextElement(tag, text) {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  return element;
+}
+
+function createOriginalDetails(label, text) {
+  const details = document.createElement("details");
+  details.append(createTextElement("summary", label), createTextElement("p", text));
+  return details;
+}
+
+function createActionIcon(kind) {
+  const namespace = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(namespace, "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(namespace, "path");
+  path.setAttribute("d", kind === "note"
+    ? "M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16v4Zm9-13 4 4"
+    : "M6.8 4.2c0-.8.6-1.4 1.4-1.4h7.6c.8 0 1.4.6 1.4 1.4v16l-5.2-3.4-5.2 3.4v-16Z");
+  icon.append(path);
+  return icon;
 }
 
 function setLoading(visible, text = "") {

@@ -8,6 +8,7 @@ import {
   validateConfiguration
 } from "./lib/settings.js";
 import { applyDocumentTranslations, createTranslator } from "./lib/ui-i18n.js";
+import { extensionApi as chrome } from "./lib/browser.js";
 
 const TOPIC_KEYS = { ai: "topicAI", programming: "topicProgramming", startup: "topicStartup", security: "topicSecurity", science: "topicScience", hardware: "topicHardware", design: "topicDesign", culture: "topicCulture" };
 const $ = (id) => document.getElementById(id);
@@ -25,7 +26,12 @@ async function init() {
   for (const [value, key] of Object.entries(TOPIC_KEYS)) {
     const node = document.createElement("label");
     node.className = "topic";
-    node.innerHTML = `<input type="checkbox" value="${value}"><span data-i18n="${key}"></span>`;
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = value;
+    const label = document.createElement("span");
+    label.dataset.i18n = key;
+    node.append(input, label);
     $("topics").append(node);
   }
   const stored = await chrome.storage.local.get("settings");
@@ -58,13 +64,29 @@ function updateGuide() {
   const hostedChoice = choice.provider === "deepseek";
   $("customProviderFields").hidden = !custom;
   $("apiKeyOptional").hidden = !hostedChoice;
-  if (custom) {
-    $("keyGuide").innerHTML = `<strong>${escapeHtml(t("customProviderTitle"))}</strong><p>${escapeHtml(t("customProviderGuide"))}</p>`;
-  } else if (hostedChoice) {
-    $("keyGuide").innerHTML = `<strong>${escapeHtml(t("hostedQuotaNote"))}</strong><p>${escapeHtml(t("endpointAutomatic"))}</p>`;
-  } else {
-    $("keyGuide").innerHTML = `<strong>${escapeHtml(t("noKey"))}</strong><ol><li><a href="${choice.keyUrl}" target="_blank" rel="noreferrer">${escapeHtml(t("openSite", { site: choice.keySite }))}</a></li><li>${escapeHtml(t("createKey"))}</li><li>${escapeHtml(t("pasteBelow"))}</li></ol><p>${escapeHtml(t("endpointAutomatic"))}</p>`;
+  const heading = document.createElement("strong");
+  heading.textContent = t(custom ? "customProviderTitle" : hostedChoice ? "hostedQuotaNote" : "noKey");
+  const description = document.createElement("p");
+  description.textContent = t(custom ? "customProviderGuide" : "endpointAutomatic");
+  $("keyGuide").replaceChildren(heading);
+  if (!custom && !hostedChoice) {
+    const steps = document.createElement("ol");
+    const link = document.createElement("a");
+    link.href = choice.keyUrl;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.textContent = t("openSite", { site: choice.keySite });
+    const firstStep = document.createElement("li");
+    firstStep.append(link);
+    steps.append(firstStep);
+    for (const key of ["createKey", "pasteBelow"]) {
+      const step = document.createElement("li");
+      step.textContent = t(key);
+      steps.append(step);
+    }
+    $("keyGuide").append(steps);
   }
+  $("keyGuide").append(description);
   updatePrivacyNote();
 }
 
@@ -126,10 +148,6 @@ async function save() {
   } catch (error) {
     setStatus(error.message, true);
   }
-}
-
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 }
 
 function setStatus(message, error) {
