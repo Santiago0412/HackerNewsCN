@@ -1,5 +1,5 @@
 {
   "extensionName": { "message": "Hacker News AI 閱讀助手" },
-  "extensionDescription": { "message": "使用你自己的 AI API，以所選語言翻譯、閱讀、收藏、記錄並整理 Hacker News。" },
+  "extensionDescription": { "message": "在側邊欄閱讀、翻譯和收藏 Hacker News，可使用每日代管額度，也可自備 API 金鑰。" },
   "actionTitle": { "message": "開啟 Hacker News AI 閱讀器" }
 }

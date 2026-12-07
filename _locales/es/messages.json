@@ -1,5 +1,5 @@
 {
   "extensionName": { "message": "Asistente de lectura con IA para Hacker News" },
-  "extensionDescription": { "message": "Traduce, lee, guarda, anota y organiza Hacker News en el idioma que elijas con tu propia API de IA." },
+  "extensionDescription": { "message": "Lee, traduce y guarda Hacker News con una cuota diaria alojada o con tu propia clave de API." },
   "actionTitle": { "message": "Abrir el lector de Hacker News con IA" }
 }

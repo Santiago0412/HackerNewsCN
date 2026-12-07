@@ -1,5 +1,5 @@
 {
   "extensionName": { "message": "Hacker News AI リーディングアシスタント" },
-  "extensionDescription": { "message": "自分の AI API を使い、選択した言語で Hacker News を翻訳、閲覧、保存、記録、整理できます。" },
+  "extensionDescription": { "message": "Hacker News の記事を閲覧・翻訳・保存。ホスト型の日次利用枠または自分の API キーを使えます。" },
   "actionTitle": { "message": "Hacker News AI リーダーを開く" }
 }

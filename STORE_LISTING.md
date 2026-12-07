@@ -45,7 +45,7 @@ Read Hacker News with a small daily quota or your own LLM key. Bookmarks stay lo
 
 **中文：**
 ```
-Hacker News AI 阅读助手是一个无需注册、无需账号的浏览器扩展。你可以选择目标语言阅读和整理 Hacker News。默认使用托管 DeepSeek，不用粘贴 API Key，每台安装每天约 ¥0.10 额度；额度用完后可改用自己的 Key，或等到明天（UTC）。自备的 Key 只保存在你本机。仓库里的网关地址是占位符，不代表已有公开服务。
+Hacker News AI 阅读助手是一个无需注册、无需账号的浏览器扩展。你可以选择目标语言阅读和整理 Hacker News。默认使用托管 DeepSeek，不用粘贴 API Key，每台安装每天约 ¥0.10 额度；额度用完后可改用自己的 Key，或等到明天（UTC）。自备的 Key 只保存在你本机。
 
 主要功能
 • 侧边栏阅读：点击图标即可在侧边栏浏览热门、最新、最佳、问答、作品，无需先打开 HN 网页
@@ -66,13 +66,13 @@ Hacker News AI 阅读助手是一个无需注册、无需账号的浏览器扩�
 • 托管模式不收集用户 API Key。随机 installId 和当次文本发给额度网关，再转到 DeepSeek；网关只保存额度计数，不保存提示词
 • 自备 Key 只写入本机 chrome.storage.local，仅随请求直接发送给你选择的模型服务商，不经过网关
 • 收藏、笔记和有限正文摘录也只保存在本机，不同步到 Google 账号
-• 只有你主动翻译、提问或点击“AI 整理”时，所选内容才会发出
+• 发起翻译（包括开启自动标题翻译）、提问或 AI 整理时，会发送当次请求所需的内容
 • 卸载扩展即清除全部本地设置、收藏、笔记与缓存
 ```
 
 **English:**
 ```
-Hacker News AI Reading Assistant is a no-account browser extension for reading and organizing Hacker News in your chosen target language. The default path uses a hosted DeepSeek quota of about ¥0.10 per install per day and does not ask for an API key. When that quota is used up, paste your own key or wait until the next UTC day. A key you paste stays on your device. The gateway host in the package is a placeholder, not a live public URL.
+Hacker News AI Reading Assistant is a no-account browser extension for reading and organizing Hacker News in your chosen target language. The default path uses a hosted DeepSeek quota of about ¥0.10 per install per day and does not ask for an API key. When that quota is used up, paste your own key or wait until the next UTC day. A key you paste stays on your device.
 
 Features
 • Side-panel reading: browse Top, New, Best, Ask, and Show without opening the HN site first
@@ -93,7 +93,7 @@ Privacy first
 • Hosted mode collects no user API key. A random install id and the current text go to the quota gateway, then to DeepSeek. The gateway stores spend counters, not prompts
 • A key you paste is stored only in local chrome.storage.local and is sent directly to your chosen provider, not through the gateway
 • Bookmarks, notes, and limited excerpts stay local and do not sync to your Google account
-• Selected content is sent only when you translate, ask a question, or request AI organization
+• Requests send the content needed for translation (including automatic title translation when enabled), questions, or AI organization
 • Uninstalling removes all local settings, bookmarks, notes, and cache
 ```
 
@@ -118,7 +118,7 @@ Help users read, translate, save, annotate, and organize Hacker News content —
 | `scripting` | Inject translations in the selected target language back into the current tab when the user clicks "Translate this page." |
 | Host permission — `hacker-news.firebaseio.com` | Fetch Hacker News stories, threads, and comments (official HN API). |
 | Host permissions — `api.openai.com`, `api.anthropic.com`, `api.deepseek.com`, `generativelanguage.googleapis.com` | Send text to the mainstream LLM provider selected by the user when they paste their own API key. |
-| Host permission — quota gateway origin (`hncn-gateway.example.workers.dev` until replaced with the deployed host) | In hosted mode, send text and a random install id to the operator's Worker. The Worker holds the DeepSeek key and enforces the daily cap. This placeholder host is not a live public service. Unused when the user pastes their own key. |
+| Host permission — quota gateway origin (`hncn-gateway.wupengfa007.workers.dev`) | In hosted mode, send text and a random install id to the operator's Worker. The Worker holds the DeepSeek key and enforces the daily cap. Unused when the user pastes their own key. |
 | Optional host permission — `https://*/*`, `http://*/*` | Requested on demand for the exact relevant origin when the user reads a linked article, translates the current page, or configures a custom model API endpoint. Used to fetch selected page text or call the endpoint the user entered. Not requested at install time. |
 
 ---

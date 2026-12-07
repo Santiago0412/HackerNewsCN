@@ -1,5 +1,5 @@
 {
   "extensionName": { "message": "Hacker News KI-Leseassistent" },
-  "extensionDescription": { "message": "Hacker News mit der eigenen KI-API in der gewählten Sprache übersetzen, lesen, speichern, notieren und ordnen." },
+  "extensionDescription": { "message": "Hacker News lesen, übersetzen und speichern. Mit täglichem Hosting-Kontingent oder eigenem API-Schlüssel." },
   "actionTitle": { "message": "Hacker News KI-Reader öffnen" }
 }
