@@ -53,6 +53,7 @@ for (const browser of BROWSERS) {
           async set(value) { Object.assign(saved, value); }
         } },
         runtime: {
+          async openOptionsPage() { listeners.optionsOpened = true; },
           onInstalled: { addListener(callback) { listeners.install = callback; } },
           onMessage: { addListener(callback) { listeners.message = callback; } }
         },
@@ -74,9 +75,33 @@ for (const browser of BROWSERS) {
       const publicSettings = await request({ type: "GET_PUBLIC_SETTINGS" });
       assert.equal(publicSettings.ok, true);
       assert.equal(publicSettings.settings.apiKey, undefined);
+      assert.deepEqual(await request({ type: "OPEN_OPTIONS" }), { ok: true });
+      assert.equal(listeners.optionsOpened, true);
+      api.runtime.openOptionsPage = async () => { throw new Error("Cannot open settings"); };
+      assert.deepEqual(await request({ type: "OPEN_OPTIONS" }), { ok: false, error: "Cannot open settings" });
       assert.deepEqual(await request({ type: "TRANSLATE", texts: [] }), { ok: true, translations: [] });
       assert.deepEqual(await request({ type: "CACHE_STATS" }), { ok: true, count: 0 });
       assert.equal((await request({ type: "FETCH_ARTICLE", url: "file:///etc/passwd" })).ok, false);
+      const url = "https://example.com/post";
+      const other = "https://example.com/other";
+      let current = { url };
+      let finalUrl = url;
+      api.tabs = {
+        query: async () => [],
+        create: async () => ({ id: 3 }),
+        get: async () => ({ ...current, status: "complete" }),
+        onUpdated: { addListener() {}, removeListener() {} }
+      };
+      api.scripting = { executeScript: async () => [{ result: { finalUrl, title: "Article", blocks: ["Content ".repeat(50)] } }] };
+      const read = () => request({ type: "RENDER_ARTICLE_INTERACTIVE", url });
+      assert.equal((await read()).ok, true);
+      current = { url, pendingUrl: other };
+      assert.equal((await read()).ok, false);
+      current = { url: other };
+      assert.equal((await read()).ok, false);
+      current = { url };
+      finalUrl = other;
+      assert.equal((await read()).ok, false);
       ${browser === "chrome" ? `assert.deepEqual(listeners.behavior, { openPanelOnActionClick: true });` : `listeners.click(); assert.equal(listeners.opened, true);`}
     `], { stdio: "pipe" });
   });

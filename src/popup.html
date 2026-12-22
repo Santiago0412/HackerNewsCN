@@ -92,6 +92,7 @@
     <form id="noteForm" method="dialog">
       <div class="dialog-head"><div><span data-i18n="readingNote">Reading note</span><b id="noteTitle"></b></div><button class="sheet-close" value="cancel" data-i18n-aria-label="close">×</button></div>
       <textarea id="noteText" maxlength="20000" data-i18n-placeholder="notePlaceholder"></textarea>
+      <div id="noteError" role="alert" hidden></div>
       <div class="dialog-foot"><span id="noteCount">0 / 20,000</span><button value="cancel" class="ghost-action" data-i18n="cancel">Cancel</button><button id="saveNote" value="default" class="primary-action" data-i18n="saveNote">Save note</button></div>
     </form>
   </dialog>

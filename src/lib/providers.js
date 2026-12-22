@@ -1,5 +1,6 @@
 import { HOSTED_GATEWAY_URL, normalizeCustomEndpoint, resolveTargetLanguage, usesHostedGateway } from "./settings.js";
 import { ensureInstallId, isInstallId } from "./install-id.js";
+import { limitReadingText } from "./article.js";
 
 export const PROMPT_VERSION = "multilingual-tech-v2";
 
@@ -172,7 +173,7 @@ export async function askQuestion(context, history, settings, fetchImpl = fetch)
 
 export function buildChatRequest(context, history, settings) {
   const provider = settings.provider;
-  const system = `${chatSystemPrompt(settings)}\n\nREADING CONTEXT:\n${String(context || "").slice(0, 12000)}`;
+  const system = `${chatSystemPrompt(settings)}\n\nREADING CONTEXT:\n${limitReadingText(context)}`;
   const turns = history.slice(-12).map((turn) => ({ role: turn.role, content: String(turn.content ?? "") }));
   if (usesHostedGateway(settings)) {
     return jsonRequest(hostedChatCompletionsUrl(), {

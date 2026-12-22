@@ -72,7 +72,12 @@
       const action = event.target.dataset.action;
       if (action === "translate") translatePage();
       if (action === "toggle") toggleLanguage();
-      if (action === "settings") chrome.runtime.openOptionsPage();
+      if (action === "settings") {
+        chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" }, (response) => {
+          const error = chrome.runtime.lastError?.message || response?.error;
+          if (error) showNotice(error, true);
+        });
+      }
     });
     host.append(bar);
   }
@@ -126,12 +131,13 @@
     record.link.dataset.hncnOriginal = record.text;
     if (translation === record.text) return;
     if (settings.showOriginal !== false) {
-      const chinese = document.createElement("span");
-      chinese.className = "hncn-translation";
-      chinese.textContent = translation;
-      record.link.after(chinese);
+      const node = document.createElement("span");
+      node.className = "hncn-translation";
+      node.textContent = translation;
+      node.hidden = !showTranslation;
+      record.link.after(node);
     } else {
-      record.link.textContent = translation;
+      record.link.textContent = showTranslation ? translation : record.text;
       record.link.title = text("originalTitle", { title: record.text });
     }
   }

@@ -1,8 +1,24 @@
+import { limitReadingText } from "./article.js";
+
 export const LIBRARY_KEY = "readingLibrary";
 export const LIBRARY_VERSION = 1;
 
 const MAX_NOTE_LENGTH = 20000;
-const MAX_EXCERPT_LENGTH = 12000;
+const pendingWrites = new WeakMap();
+
+export class LibraryConflictError extends Error {
+  constructor() {
+    super("收藏已更改，请重新打开后核对");
+    this.name = "LibraryConflictError";
+  }
+}
+
+// Old v1 entries lack a recordId. All new saves, including re-saves of a
+// deleted HN story, get a fresh identity even within the same millisecond.
+export function sameLibraryRecord(a, b) {
+  return Boolean(a && b && a.id === b.id && a.recordId === b.recordId
+    && a.savedAt === b.savedAt && a.url === b.url);
+}
 
 export class ReadingLibrary {
   constructor(storage, { now = () => new Date() } = {}) {
@@ -20,46 +36,82 @@ export class ReadingLibrary {
     return data.items[String(id)] || null;
   }
 
-  async save(input) {
-    const data = await this.#read();
+  async save(input, { ifAbsent = false, onCreate } = {}) {
     const id = String(input?.id || "").trim();
     if (!id) throw new Error("收藏缺少文章 ID");
-    const existing = data.items[id];
-    const timestamp = this.now().toISOString();
-    data.items[id] = normalizeItem({
-      ...existing,
-      ...input,
-      id,
-      note: input.note === undefined ? existing?.note || "" : input.note,
-      savedAt: existing?.savedAt || (input.savedAt && Date.parse(input.savedAt) > 0 ? input.savedAt : timestamp),
-      updatedAt: timestamp
-    });
-    await this.storage.set({ [LIBRARY_KEY]: data });
-    return data.items[id];
+    let created = false;
+    const saved = await this.#mutate(id, existing => {
+      created = !existing;
+      const timestamp = this.now().toISOString();
+      return normalizeItem({
+        ...existing,
+        ...input,
+        id,
+        recordId: existing ? existing.recordId : crypto.randomUUID(),
+        note: input.note === undefined ? existing?.note || "" : input.note,
+        savedAt: existing?.savedAt || (input.savedAt && Date.parse(input.savedAt) > 0 ? input.savedAt : timestamp),
+        updatedAt: timestamp
+      });
+    }, { ifAbsent });
+    if (created) onCreate?.(saved);
+    return saved;
   }
 
-  async update(id, patch) {
-    const data = await this.#read();
-    const key = String(id);
-    if (!data.items[key]) throw new Error("这篇文章尚未收藏");
-    data.items[key] = normalizeItem({
-      ...data.items[key],
-      ...patch,
-      id: key,
-      savedAt: data.items[key].savedAt,
-      updatedAt: this.now().toISOString()
+  async update(id, patch, { ifPresent = false, expected } = {}) {
+    return this.#mutate(String(id), existing => {
+      // Compare only the fields this operation owns. A note edit can coexist
+      // with enrichment, but neither may undo a newer edit to its own fields.
+      if (expected && (!sameLibraryRecord(existing, expected)
+        || ("note" in patch && existing.note !== expected.note)
+        || (("excerpt" in patch || "translatedTitle" in patch)
+          && (existing.excerpt !== expected.excerpt || existing.translatedTitle !== expected.translatedTitle)))) {
+        if (ifPresent) return undefined;
+        throw new LibraryConflictError();
+      }
+      if (!existing) {
+        if (ifPresent) return undefined;
+        throw new Error("这篇文章尚未收藏");
+      }
+      return normalizeItem({
+        ...existing,
+        ...patch,
+        id,
+        savedAt: existing.savedAt,
+        updatedAt: this.now().toISOString()
+      });
     });
-    await this.storage.set({ [LIBRARY_KEY]: data });
-    return data.items[key];
   }
 
-  async remove(id) {
-    const data = await this.#read();
-    const key = String(id);
-    const removed = data.items[key] || null;
-    delete data.items[key];
-    await this.storage.set({ [LIBRARY_KEY]: data });
-    return removed;
+  async remove(id, { expected } = {}) {
+    return this.#mutate(String(id), existing => {
+      if (expected && (!sameLibraryRecord(existing, expected) || existing.note !== expected.note)) {
+        throw new LibraryConflictError();
+      }
+      return null;
+    });
+  }
+
+  // The whole collection shares one storage key. Lock the read as well as the
+  // write, including across side panels, and leave all unrelated records intact.
+  #mutate(id, change, { ifAbsent = false } = {}) {
+    const write = async () => {
+      const stored = (await this.storage.get(LIBRARY_KEY))?.[LIBRARY_KEY];
+      const items = { ...stored?.items };
+      const existing = items[id] ? normalizeItem({ ...items[id], id }) : null;
+      // Another window may have bookmarked and annotated the article already.
+      if (ifAbsent && existing) return existing;
+      const next = change(existing);
+      if (next === undefined) return null;
+      if (next === null) delete items[id];
+      else items[id] = { ...items[id], ...next };
+      await this.storage.set({ [LIBRARY_KEY]: { version: LIBRARY_VERSION, ...stored, items } });
+      return next ?? existing;
+    };
+    if (globalThis.navigator?.locks) return navigator.locks.request(LIBRARY_KEY, write);
+    // Environments without Web Locks can still serialize writers in this context.
+    const queued = (pendingWrites.get(this.storage) || Promise.resolve()).then(write);
+    pendingWrites.set(this.storage, queued.catch(() => {}));
+    return queued;
   }
 
   async bytesInUse() {
@@ -166,11 +218,9 @@ export function buildLibraryContext(items, maxCharacters = 11000) {
     const share = Math.floor(remaining / (excerptIndexes.length - position));
     const prefix = "\n内容摘录：";
     if (share <= prefix.length + 12) return;
-    const rawExcerpt = items[index].excerpt;
-    const truncated = rawExcerpt.length > share - prefix.length;
-    const excerpt = rawExcerpt.slice(0, share - prefix.length - (truncated ? 1 : 0));
-    blocks[index] += `${prefix}${excerpt}${truncated ? "…" : ""}`;
-    remaining -= prefix.length + excerpt.length + (truncated ? 1 : 0);
+    const excerpt = limitReadingText(items[index].excerpt, share - prefix.length);
+    blocks[index] += prefix + excerpt;
+    remaining -= prefix.length + excerpt.length;
   });
   return [header, ...blocks].join("\n\n");
 }
@@ -181,6 +231,7 @@ function normalizeItem(value) {
   const url = cleanText(value.url);
   return {
     id,
+    ...(value.recordId ? { recordId: cleanText(value.recordId) } : {}),
     title: cleanText(value.title) || "未命名文章",
     translatedTitle: cleanText(value.translatedTitle),
     url,
@@ -192,7 +243,7 @@ function normalizeItem(value) {
     savedAt: validIso(value.savedAt) || new Date(0).toISOString(),
     updatedAt: validIso(value.updatedAt) || validIso(value.savedAt) || new Date(0).toISOString(),
     note: cleanText(value.note).slice(0, MAX_NOTE_LENGTH),
-    excerpt: cleanText(value.excerpt).slice(0, MAX_EXCERPT_LENGTH)
+    excerpt: limitReadingText(cleanText(value.excerpt))
   };
 }
 

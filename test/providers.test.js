@@ -122,6 +122,18 @@ test("bounds chat history so the floating assistant cannot grow requests forever
   assert.equal(body.messages.at(-1).content, "turn-19");
 });
 
+test("provider context budgets include the title without shortening table values", () => {
+  const context = value => {
+    const request = buildChatRequest(value, [{ role: "user", content: "?" }], { provider: "openai", apiKey: "test", model: "example" });
+    return JSON.parse(request.options.body).messages[0].content.split("READING CONTEXT:\n")[1];
+  };
+  const row = "Revenue | 123456";
+  const fit = "P".repeat(12000 - row.length - 2) + "\n\n" + row;
+  assert.equal(context(fit), fit);
+  const limited = context("Title\n\n" + fit);
+  assert.ok(limited.length <= 12000 && limited.endsWith("…") && !limited.includes("Revenue"), limited.slice(-20));
+});
+
 test("askQuestion returns the model answer and surfaces API errors", async () => {
   const settings = { provider: "openai", apiKey: "secret", model: "example" };
   const history = [{ role: "user", content: "总结一下" }];

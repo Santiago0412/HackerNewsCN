@@ -63,7 +63,11 @@ test("UI rendering treats HTML-like content as text without HTML injection APIs"
         const openNoteEditor = () => noteClicks++;
         const translatePage = () => translateClicks++;
         const toggleLanguage = () => {};
-        const chrome = { runtime: { openOptionsPage: () => settingsClicks++ } };
+        const chrome = { runtime: { sendMessage(message, callback) {
+          check(message.type === "OPEN_OPTIONS", "Open settings through the background script");
+          settingsClicks++;
+          callback({ ok: true });
+        } } };
         ${popupFunctions}
         ${toolbar}
         ${functionSource(background, "showInlineTranslations")}

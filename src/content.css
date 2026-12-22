@@ -19,6 +19,7 @@
 .hncn-translation {
   color: #222; display: block; font-size: 14px; line-height: 1.5; margin: 4px 0 1px;
 }
+.hncn-translation[hidden], .hncn-comment-translation[hidden] { display: none !important; }
 
 .hncn-topic-match > td:last-child { border-left: 3px solid #ff6600; padding-left: 6px; }
 

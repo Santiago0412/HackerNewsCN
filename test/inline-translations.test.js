@@ -160,8 +160,10 @@ test("HN toolbar translates the whole discussion and retries only unfinished com
   const directory = await mkdtemp(join(tmpdir(), "hncn-content-"));
   try {
     const content = await readFile(new URL("../src/content.js", import.meta.url), "utf8");
+    const css = await readFile(new URL("../src/content.css", import.meta.url), "utf8");
     const file = join(directory, "fixture.html");
     await writeFile(file, `<!doctype html><meta charset="utf-8">
+      <style>${css}</style>
       <span class="pagetop">Hacker News</span>
       <table><tr class="athing"><td><span class="titleline"><a>Show HN: Yogurt</a></span></td></tr></table>
       <div class="toptext">Opening post<p>Last paragraph</p></div>
@@ -169,12 +171,17 @@ test("HN toolbar translates the whole discussion and retries only unfinished com
       <pre id="test-result"></pre>
       <script>
         const requests = [];
+        let finishTitle;
         let fail = true;
         const longPost = "Long post. ".repeat(600) + "END";
         document.querySelector(".toptext").textContent = longPost;
         window.chrome = { runtime: { sendMessage(message, callback) {
           if (message.type === "GET_PUBLIC_SETTINGS") return callback({ ok: true, settings: { targetLanguage: "zh-CN", autoTranslateTitles: true } });
           requests.push(message.texts);
+          if (requests.length === 1) {
+            finishTitle = () => callback({ ok: true, translations: ["标题译文"] });
+            return;
+          }
           if (fail && message.texts.includes("Retry this comment")) { fail = false; return callback({ ok: false, error: "Temporary failure" }); }
           callback({ ok: true, translations: message.texts.map((text) => "译：" + text) });
         } } };
@@ -185,6 +192,14 @@ test("HN toolbar translates the whole discussion and retries only unfinished com
           try {
             await settle();
             check(requests.length === 1, "Automatic translation should still translate only titles");
+            const toggle = document.querySelector('[data-action="toggle"]');
+            toggle.click();
+            finishTitle();
+            await settle();
+            const title = document.querySelector(".hncn-translation");
+            check(title && !title.getClientRects().length, "A title arriving after switching to original must stay hidden");
+            toggle.click();
+            check(title.getClientRects().length && title.textContent === "标题译文", "Show the translated title");
             const translate = document.querySelector('[data-action="translate"]');
             translate.click();
             await settle();
@@ -196,10 +211,12 @@ test("HN toolbar translates the whole discussion and retries only unfinished com
             await settle();
             check(requests.length === count + 1, "Retry must only request the unfinished comment");
             check(document.querySelectorAll(".hncn-comment-translation").length === 3, "All content must be translated without duplicates");
-            document.querySelector('[data-action="toggle"]').click();
-            check([...document.querySelectorAll(".hncn-comment-translation")].every((node) => node.hidden), "Toggle must include post and comment translations");
-            document.querySelector('[data-action="toggle"]').click();
-            check([...document.querySelectorAll(".hncn-comment-translation")].every((node) => !node.hidden), "Toggle must restore translations");
+            const translations = [...document.querySelectorAll(".hncn-translation,.hncn-comment-translation")];
+            toggle.click();
+            check(translations.every((node) => !node.getClientRects().length), "Toggle must actually hide title, post and comments with content.css loaded");
+            check(document.querySelector(".titleline > a").innerText === "Show HN: Yogurt", "The original link stays readable");
+            toggle.click();
+            check(translations.every((node) => node.getClientRects().length), "Toggle must restore translations");
             document.body.dataset.hncnTest = "passed";
           } catch (error) { document.getElementById("test-result").textContent = error.stack; }
         })();

@@ -1,32 +1,17 @@
 import test from "node:test";
-import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer } from "node:http";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
-const chrome = [process.env.CHROME_PATH, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
-  .find((path) => path && existsSync(path));
+import { chrome, runPopupFixture } from "../test-support/popup.mjs";
 
 for (const namespace of ["chrome", "browser"]) {
 test(`first-run save stays visible and opens the reader with ${namespace} APIs`, { skip: !chrome && "Set CHROME_PATH to run browser layout checks" }, async () => {
-  const directory = await mkdtemp(join(tmpdir(), "hncn-onboarding-"));
-  const files = new Map();
-  for (const file of ["src/popup.html", "src/popup.css", "src/popup.js", "src/lib/browser.js", "src/lib/article.js", "src/lib/settings.js", "src/lib/ui-i18n.js", "src/lib/library.js", "assets/logo.svg"]) {
-    files.set(`/${file}`, await readFile(new URL(`../${file}`, import.meta.url), "utf8"));
-  }
-  files.set("/src/popup.html", files.get("/src/popup.html").replace('<script type="module"', `<script>
+  const bootstrap = `
     const stored = { uiScale: Number(new URLSearchParams(location.search).get("scale")) };
     window[${JSON.stringify(namespace)}] = { storage: { local: {
       get: async () => structuredClone(stored),
       set: async (value) => Object.assign(stored, structuredClone(value))
     } } };
     window.fetch = async () => new Response("[]", { headers: { "Content-Type": "application/json" } });
-  </script><script type="module"`));
-  files.set("/", `<!doctype html><meta charset="utf-8"><iframe style="border:0"></iframe><pre id="result"></pre>
+  `;
+  await runPopupFixture(bootstrap, `<!doctype html><meta charset="utf-8"><iframe style="border:0"></iframe><pre id="result"></pre>
     <script>
       (async () => {
         const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -87,26 +72,8 @@ test(`first-run save stays visible and opens the reader with ${namespace} APIs`,
           }
           document.body.dataset.hncnTest = "passed";
         } catch (error) { document.getElementById("result").textContent = error.stack; }
+        finally { await fetch("/done", { method: "POST" }); }
       })();
     </script>`);
-  const server = createServer((request, response) => {
-    const path = new URL(request.url, "http://localhost").pathname;
-    const body = files.get(path);
-    response.writeHead(body === undefined ? 404 : 200, { "Content-Type": path.endsWith(".js") ? "text/javascript" : path.endsWith(".css") ? "text/css" : path.endsWith(".svg") ? "image/svg+xml" : "text/html; charset=utf-8" });
-    response.end(body || "Not found");
-  });
-  try {
-    await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
-    const { stdout } = await promisify(execFile)(chrome, [
-      "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
-      "--disable-background-networking", "--disable-sync", "--force-prefers-reduced-motion",
-      `--user-data-dir=${join(directory, "profile")}`, "--window-size=1000,1000",
-      "--virtual-time-budget=10000", "--dump-dom", `http://127.0.0.1:${server.address().port}/`
-    ], { timeout: 30000, maxBuffer: 1024 * 1024 });
-    assert.ok(stdout.includes('data-hncn-test="passed"'), stdout.match(/<pre id="result">([\s\S]*?)<\/pre>/)?.[1] || "Browser checks did not finish");
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-    await rm(directory, { recursive: true, force: true });
-  }
 });
 }

@@ -1,4 +1,4 @@
-import { articlePageNeedsInteraction } from "./lib/article.js";
+import { articleIsReadable, extractArticleDocument, limitReadingText, READING_TEXT_LIMIT } from "./lib/article.js";
 import { extensionApi as chrome } from "./lib/browser.js";
 import {
   LANGUAGE_CHOICES,
@@ -12,18 +12,21 @@ import {
 } from "./lib/settings.js";
 import { applyDocumentTranslations, createTranslator } from "./lib/ui-i18n.js";
 import {
+  LibraryConflictError,
   ReadingLibrary,
   buildLibraryContext,
   exportLibraryJson,
   exportLibraryMarkdown,
   libraryItemFromStory,
-  libraryItemToStory
+  libraryItemToStory,
+  sameLibraryRecord
 } from "./lib/library.js";
 
 const API = "https://hacker-news.firebaseio.com/v0";
 const PAGE_SIZE = 20;
 const COMMENT_LIMIT = 10;
 const TRANSLATION_CONCURRENCY = 3;
+const TRANSLATION_BATCH_LIMIT = 3500;
 const ARTICLE_QUICK_KEYS = ["quickArticleSummary", "quickArticleTerms", "quickArticleMeaning"];
 const DISCUSSION_QUICK_KEYS = ["quickDiscussionSummary", "quickDiscussionDifferences", "quickDiscussionBest"];
 const LIST_QUICK_KEYS = ["quickListWorthReading", "quickListTopics", "quickListRecommend"];
@@ -47,14 +50,19 @@ let settings = {};
 let t = createTranslator("en");
 let activeFeed = "topstories";
 let stories = [];
+let feedRun = 0;
+let feedNotice = { text: "", type: "" };
+let fetchingFeed = false;
 let progressRun = 0;
 let uiScale = DEFAULT_UI_SCALE;
 let currentPageLabelTimer;
 let activeScreen = "list";
+let detailRun = 0;
 let detailReturnScreen = "list";
 let libraryItems = [];
 let savedById = new Map();
-let noteTargetId = "";
+let noteTarget = null;
+let noteOpenRun = 0;
 let toastTimer;
 let chatScope = "current";
 let chatBusy = false;
@@ -277,16 +285,17 @@ function setOnboardingError(message) {
 }
 
 async function loadFeed(force = false, preserveScroll = false) {
+  const run = ++feedRun;
   if (preserveScroll && !$("stories").hidden) listScrollPositions.set(activeFeed, $("main").scrollTop);
+  feedNotice = { text: "", type: "" };
+  fetchingFeed = true;
   showList(preserveScroll);
-  setLoading(true, t("fetching"));
-  setNotice("");
   try {
     if (activeFeed === "favorites" && !settings.topics?.length) {
       stories = [];
       renderStories();
       updateListReadingContext();
-      setNotice(t("topicsMissing"), "setup");
+      setFeedNotice(t("topicsMissing"), "setup");
       $("updated").textContent = "";
       return;
     }
@@ -294,27 +303,41 @@ async function loadFeed(force = false, preserveScroll = false) {
     const fetchCount = activeFeed === "favorites" ? 80 : PAGE_SIZE;
     const cacheKey = `feed:${sourceFeed}:${fetchCount}`;
     const cached = await chrome.storage.local.get(cacheKey);
+    if (run !== feedRun) return;
     const fresh = !force && cached[cacheKey] && Date.now() - cached[cacheKey].savedAt < 300000;
-    if (fresh) {
-      stories = cached[cacheKey].stories;
-    } else {
+    let items;
+    if (fresh) items = cached[cacheKey].stories;
+    else {
       const ids = await fetchJson(`${API}/${sourceFeed}.json`);
-      const items = await Promise.all(ids.slice(0, fetchCount).map((id) => fetchJson(`${API}/item/${id}.json`)));
-      stories = items.filter((item) => item && !item.deleted && !item.dead);
-      await chrome.storage.local.set({ [cacheKey]: { savedAt: Date.now(), stories } });
+      if (run !== feedRun) return;
+      const fetched = await Promise.all(ids.slice(0, fetchCount).map((id) => fetchJson(`${API}/item/${id}.json`)));
+      if (run !== feedRun) return;
+      items = fetched.filter((item) => item && !item.deleted && !item.dead);
+      await chrome.storage.local.set({ [cacheKey]: { savedAt: Date.now(), stories: items } });
     }
-    if (activeFeed === "favorites") stories = stories.filter((story) => matchesTopics(story.title)).slice(0, PAGE_SIZE);
+    if (run !== feedRun) return;
+    stories = activeFeed === "favorites" ? items.filter((story) => matchesTopics(story.title)).slice(0, PAGE_SIZE) : items;
+    fetchingFeed = false;
     renderStories();
     updateListReadingContext();
-    if (activeFeed === "favorites" && !stories.length) setNotice(t("noTopicMatches"), "setup");
-    if (hasModelAccess(settings)) await translateStoryTitles();
-    else setNotice(t("translationSetup", { language: resolveTargetLanguage(settings).label }), "setup");
+    if (activeFeed === "favorites" && !stories.length) setFeedNotice(t("noTopicMatches"), "setup");
+    else if (hasModelAccess(settings)) await translateStoryTitles(run);
+    else setFeedNotice(t("translationSetup", { language: resolveTargetLanguage(settings).label }), "setup");
+    if (run !== feedRun) return;
     $("updated").textContent = fresh ? t("cachedFiveMinutes") : t("updatedAt", { time: t.date(new Date(), { hour: "2-digit", minute: "2-digit" }) });
   } catch (error) {
-    setNotice(t("fetchFailed", { error: localizeBackendError(error.message) }), "error");
+    if (run === feedRun) setFeedNotice(t("fetchFailed", { error: localizeBackendError(error.message) }), "error");
   } finally {
-    setLoading(false);
+    if (run === feedRun) {
+      fetchingFeed = false;
+      if (activeScreen === "list") setLoading(false);
+    }
   }
+}
+
+function setFeedNotice(text, type) {
+  feedNotice = { text, type };
+  if (activeScreen === "list") setNotice(text, type);
 }
 
 function renderStories() {
@@ -357,10 +380,11 @@ function renderStories() {
   });
 }
 
-async function translateStoryTitles() {
+async function translateStoryTitles(run) {
   const titles = stories.map((story) => story.title);
   try {
-    const translations = await translateWithProgress(titles, t("translateTitles"), 5);
+    const translations = await translateWithProgress(titles, t("translateTitles"), 5, { feed: run });
+    if (run !== feedRun) return;
     translations.forEach((translated, index) => {
       stories[index]._translatedTitle = translated;
       const link = document.querySelector(`[data-story-id="${stories[index].id}"]`);
@@ -370,15 +394,13 @@ async function translateStoryTitles() {
     });
     updateListReadingContext();
   } catch (error) {
-    setNotice(t("translationFallback", { error: localizeBackendError(error.message) }), "error");
+    if (run === feedRun) setFeedNotice(t("translationFallback", { error: localizeBackendError(error.message) }), "error");
   }
 }
 
-async function openDiscussion(story) {
-  enterDetailView();
-  $("stories").hidden = true;
-  $("discussion").hidden = false;
-  $("feeds").hidden = true;
+async function openDiscussion(story, run = beginNavigation(), saved = savedById.get(String(story.id))) {
+  const bookmark = { saved };
+  enterDetailView("discussion");
   $("discussionStory").replaceChildren();
   const title = document.createElement("h1");
   const translatedTitle = document.querySelector(`[data-story-id="${story.id}"]`)?.textContent || story._translatedTitle || "";
@@ -386,24 +408,37 @@ async function openDiscussion(story) {
   $("discussionStory").append(title);
   const storyText = story.text ? htmlToText(story.text) : "";
   story._translatedTitle = translatedTitle !== story.title ? translatedTitle : story._translatedTitle || "";
-  story._libraryExcerpt = storyText;
+  if (!story.url) story._libraryExcerpt = storyText;
   let storyBody = null;
   if (story.text) {
     storyBody = document.createElement("p");
     storyBody.textContent = storyText;
     $("discussionStory").append(storyBody);
   }
-  $("discussionStory").append(createDetailActions(story));
+  $("discussionStory").append(createDetailActions(story, bookmark));
   setReadingContext(`discussion:${story.id}`, t("discussion", { title: title.textContent }), [story.title, storyText].filter(Boolean).join("\n\n"));
   $("comments").replaceChildren();
   setLoading(true, t("fetchingDiscussion"));
   try {
     const comments = await fetchComments(story.kids || []);
+    if (run !== detailRun) return;
     if (!comments.length) $("comments").textContent = t("noDiscussion");
     else comments.forEach((comment) => renderComment(comment, htmlToText(comment.text || "")));
+    const discussionContext = [story.title, storyText, ...comments.map((comment) => `${comment.by || t("anonymous")}: ${htmlToText(comment.text || "")}`)].filter(Boolean).join("\n\n");
+    setReadingContext(`discussion:${story.id}`, t("discussion", { title: title.textContent }), discussionContext);
+    // Original Ask HN comments are useful even if the model fails. Never
+    // replace an external article with the discussion about it.
+    if (!story.url) {
+      story._libraryExcerpt = limitReadingText(discussionContext);
+      // A failed or delayed local write must not prevent translation.
+      enrichSavedItem(story, bookmark).catch(error => {
+        if (run === detailRun) setNotice(t("bookmarkFailed", { error: localizeBackendError(error.message) }), "error");
+      });
+    }
     if (hasModelAccess(settings) && (storyText || comments.length)) {
       const inputs = [...(storyText ? [storyText] : []), ...comments.map((comment) => htmlToText(comment.text || ""))];
-      const translations = await translateWithProgress(inputs, storyText ? t("translatingDiscussion") : t("translatingComments"), 3);
+      const translations = await translateWithProgress(inputs, storyText ? t("translatingDiscussion") : t("translatingComments"), 3, { detail: run });
+      if (run !== detailRun) return;
       let commentOffset = 0;
       if (storyText && storyBody) {
         storyBody.textContent = translations[0];
@@ -416,71 +451,99 @@ async function openDiscussion(story) {
       if (!comments.length) $("comments").textContent = t("noDiscussion");
       else comments.forEach((comment, index) => renderComment(comment, translations[index + commentOffset], htmlToText(comment.text || "")));
     }
-    const discussionContext = [story.title, storyText, ...comments.map((comment) => `${comment.by || t("anonymous")}: ${htmlToText(comment.text || "")}`)].filter(Boolean).join("\n\n");
-    story._libraryExcerpt = discussionContext.slice(0, 12000);
-    setReadingContext(`discussion:${story.id}`, t("discussion", { title: title.textContent }), discussionContext);
-    await enrichSavedItem(story);
   } catch (error) {
-    setNotice(t("discussionFailed", { error: localizeBackendError(error.message) }), "error");
+    if (run === detailRun) setNotice(t("discussionFailed", { error: localizeBackendError(error.message) }), "error");
   } finally {
-    setLoading(false);
+    if (run === detailRun) setLoading(false);
   }
 }
 
 async function openArticle(story) {
+  const run = beginNavigation();
+  const bookmark = { saved: savedById.get(String(story.id)) };
   let url;
   try { url = new URL(story.url); } catch { return setNotice(t("invalidArticleUrl"), "error"); }
   if (url.protocol !== "https:" && url.protocol !== "http:") return setNotice(t("unreadableLink"), "error");
   const permissions = [`${url.protocol}//${url.host}/*`];
   const alternateProtocol = url.protocol === "https:" ? "http:" : "https:";
   if (!url.port) permissions.push(`${alternateProtocol}//${url.host}/*`);
-  const granted = await chrome.permissions.request({ origins: permissions });
+  const granted = await chrome.permissions.request({ origins: permissions }).catch(() => false);
+  if (run !== detailRun) return;
   if (!granted) return setNotice(t("articlePermission"), "error");
 
-  enterDetailView();
-  $("stories").hidden = true;
-  $("discussion").hidden = true;
-  $("articleReader").hidden = false;
-  $("feeds").hidden = true;
+  enterDetailView("articleReader");
   $("articleContent").replaceChildren();
   setReadingContext(`article:${story.id}`, t("article", { title: story._translatedTitle || story.title }), story.title);
   setLoading(true, t("fetchingArticle"));
-  setNotice("");
+  let article;
   try {
-    let response;
-    let article;
     try {
-      response = await fetchArticle(story.url);
-      article = extractArticle(response.html, response.finalUrl, story.title);
+      const response = await fetchArticle(story.url);
+      if (run !== detailRun) return;
+      article = extractArticle(response.html, response.finalUrl || story.url, story.title);
+      if (article.needsStyleCheck) {
+        setLoading(true, t("renderingArticle"));
+        try {
+          article = await renderArticle(story.url);
+        } catch (error) {
+          // A changed URL is terminal. Other render failures leave the
+          // conservative static excerpt and its partial-content warning.
+          if (error.terminal) throw error;
+        }
+      }
     } catch (fetchOrParseError) {
+      if (run !== detailRun) return;
+      if (fetchOrParseError.terminal) throw fetchOrParseError;
       setLoading(true, t("renderingArticle"));
       try {
         article = await renderArticle(story.url);
       } catch (backgroundError) {
+        if (run !== detailRun) return;
+        if (backgroundError.terminal) throw backgroundError;
         setLoading(true, t("interactiveArticle"));
         article = await renderArticleInteractively(story.url);
       }
     }
-    const articleUrl = article.finalUrl || response?.finalUrl || story.url;
-    story._libraryExcerpt = article.blocks.join("\n\n").slice(0, 12000);
-    setLoading(true, t("translatingArticleCount", { count: t.number(article.blocks.length) }));
-    if (hasModelAccess(settings)) {
-      const [translatedTitle, ...translations] = await translateWithProgress([article.title, ...article.blocks], t("translatingArticle"), 3);
-      story._translatedTitle = translatedTitle;
-      renderArticleHeader(translatedTitle, articleUrl, article.title, story);
-      renderArticleBody(translations, article.blocks);
-    } else {
-      renderArticleHeader(article.title, articleUrl, "", story);
-      renderArticleBody(article.blocks, []);
-      setNotice(t("noTranslationKey"), "setup");
-    }
-    setReadingContext(`article:${story.id}`, t("article", { title: story._translatedTitle || article.title }), `${article.title}\n\n${article.blocks.join("\n\n")}`);
-    await enrichSavedItem(story);
   } catch (error) {
-    renderArticleFailure(story, error.message);
+    if (run === detailRun) renderArticleFailure(story, error.message);
+    return;
   } finally {
-    setLoading(false);
+    if (run === detailRun) setLoading(false);
   }
+  if (run !== detailRun) return;
+  const articleUrl = article.finalUrl || story.url;
+  const original = article.blocks.join("\n\n");
+  const context = `${article.title}\n\n${original}`;
+  const canTranslate = block => block.length <= TRANSLATION_BATCH_LIMIT;
+  const translatable = article.blocks.filter(canTranslate);
+  const header = {
+    story, bookmark,
+    truncated: article.truncated,
+    contextLimited: context.length > READING_TEXT_LIMIT,
+    longRows: translatable.length !== article.blocks.length
+  };
+  story._libraryExcerpt = limitReadingText(original);
+  renderArticleHeader(article.title, articleUrl, "", header);
+  renderArticleBody(article.blocks, []);
+  setReadingContext(`article:${story.id}`, t("article", { title: story._translatedTitle || article.title }), limitReadingText(context));
+  if (hasModelAccess(settings)) {
+    try {
+      const [translatedTitle, ...translated] = await translateWithProgress([article.title, ...translatable], t("translatingArticle"), 3, { detail: run });
+      if (run !== detailRun) return;
+      let index = 0;
+      const translations = article.blocks.map(block => canTranslate(block) ? translated[index++] : block);
+      story._translatedTitle = translatedTitle;
+      $("articleContent").replaceChildren();
+      renderArticleHeader(translatedTitle, articleUrl, article.title, header);
+      renderArticleBody(translations, article.blocks);
+    } catch (error) {
+      if (run !== detailRun) return;
+      setNotice(t("translationFallback", { error: localizeBackendError(error.message) }), "error");
+    }
+  } else {
+    setNotice(t("noTranslationKey"), "setup");
+  }
+  await enrichSavedItem(story, bookmark).catch((error) => showToast(error.message));
 }
 
 async function translateCurrentPage() {
@@ -510,7 +573,7 @@ async function translateCurrentPage() {
 
 async function requestBackground(message, fallbackError) {
   const response = await chrome.runtime.sendMessage(message);
-  if (!response?.ok) throw new Error(response?.error || fallbackError);
+  if (!response?.ok) throw Object.assign(new Error(response?.error || fallbackError), { terminal: response?.terminal });
   return response;
 }
 
@@ -535,63 +598,13 @@ function renderArticleInteractively(url) {
 }
 
 function extractArticle(html, finalUrl, fallbackTitle) {
-  const documentNode = new DOMParser().parseFromString(html, "text/html");
-  const structuredBlocks = extractStructuredArticle(documentNode);
-  documentNode.querySelectorAll("script,style,noscript,nav,header,footer,aside,form,svg,canvas,iframe").forEach((node) => node.remove());
-  const title = documentNode.querySelector('meta[property="og:title"]')?.content?.trim()
-    || documentNode.querySelector("h1")?.textContent?.trim()
-    || documentNode.title?.trim()
-    || fallbackTitle;
-  const candidates = [...documentNode.querySelectorAll('article,main,[role="main"],[itemprop="articleBody"],.article,.post,.post-content,.entry-content,.article-content,.story-content')];
-  const root = candidates.sort((a, b) => readableLength(b) - readableLength(a))[0] || documentNode.body;
-  const nodes = [...root.querySelectorAll("h1,h2,h3,p,li,blockquote,pre")];
-  const blocks = [...structuredBlocks];
-  let total = blocks.reduce((sum, block) => sum + block.length, 0);
-  for (const node of nodes) {
-    const text = node.textContent.replace(/\s+/g, " ").trim();
-    if (text.length < 20 || blocks.includes(text)) continue;
-    const clipped = text.slice(0, 3000);
-    if (total + clipped.length > 30000 || blocks.length >= 50) break;
-    blocks.push(clipped);
-    total += clipped.length;
-  }
-  if (!blocks.length) {
-    const fallback = root.textContent.replace(/\s+/g, " ").trim().slice(0, 30000);
-    if (fallback.length >= 80) blocks.push(...chunkText(fallback, 2500));
-  }
-  if (!blocks.length || blocks.join("").length < 200) throw new Error("没有从页面中识别出足够的正文，网站可能需要登录或使用 JavaScript 加载内容");
-  if (articlePageNeedsInteraction({ url: finalUrl, title, text: blocks.join(" ") })) {
-    throw new Error("页面需要登录、验证或重新加载");
-  }
-  return { title, blocks, finalUrl };
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const article = extractArticleDocument(doc, finalUrl, fallbackTitle);
+  if (!articleIsReadable(article)) throw new Error("没有从页面中识别出足够的正文");
+  return article;
 }
 
-function extractStructuredArticle(documentNode) {
-  const found = [];
-  const visit = (value) => {
-    if (!value || typeof value !== "object") return;
-    if (typeof value.articleBody === "string" && value.articleBody.trim().length > 100) found.push(value.articleBody.trim());
-    for (const child of Object.values(value)) {
-      if (child && typeof child === "object") visit(child);
-    }
-  };
-  documentNode.querySelectorAll('script[type="application/ld+json"]').forEach((script) => {
-    try { visit(JSON.parse(script.textContent)); } catch { /* ignore invalid site metadata */ }
-  });
-  return found.flatMap((text) => chunkText(text.replace(/\s+/g, " "), 2500)).slice(0, 12);
-}
-
-function readableLength(node) {
-  return [...node.querySelectorAll("p")].reduce((sum, paragraph) => sum + paragraph.textContent.trim().length, 0);
-}
-
-function chunkText(text, size) {
-  const chunks = [];
-  for (let start = 0; start < text.length; start += size) chunks.push(text.slice(start, start + size));
-  return chunks;
-}
-
-function renderArticleHeader(title, url, originalTitle = "", story = null) {
+function renderArticleHeader(title, url, originalTitle, { story, bookmark, truncated, contextLimited, longRows }) {
   const heading = document.createElement("h1");
   heading.textContent = title;
   const original = document.createElement("div");
@@ -605,7 +618,17 @@ function renderArticleHeader(title, url, originalTitle = "", story = null) {
   source.rel = "noreferrer";
   source.textContent = t("originalSource", { domain: safeDomain(url) });
   $("articleContent").append(heading, original, source);
-  if (story) $("articleContent").append(createDetailActions(story));
+  for (const [visible, key, className] of [
+    [truncated, "partialArticle", "article-truncated"],
+    [contextLimited, "partialContext", "article-context-limit"],
+    [longRows, "originalRows", "article-original-rows"]
+  ]) {
+    if (!visible) continue;
+    const note = createTextElement("div", t(key));
+    note.className = className;
+    $("articleContent").append(note);
+  }
+  $("articleContent").append(createDetailActions(story, bookmark));
 }
 
 function renderArticleBody(translations, originals) {
@@ -626,7 +649,7 @@ function renderArticleFailure(story, message) {
   heading.textContent = story.title;
   const error = document.createElement("p");
   error.className = "reader-error";
-  error.textContent = t("readFailed", { error: localizeBackendError(message) });
+  error.textContent = t("readFailed", { error: localizeBackendError(message, "unreadableLink") });
   const link = document.createElement("a");
   link.className = "article-source";
   link.href = story.url;
@@ -671,18 +694,34 @@ function renderComment(comment, text, original = "") {
   $("comments").append(node);
 }
 
-function enterDetailView() {
+// Claim the selection before any permission prompt or saved-post lookup can race it.
+function beginNavigation() {
+  noteOpenRun++;
+  hideProgress(progressRun);
+  setLoading(false);
+  setNotice("");
+  return ++detailRun;
+}
+
+function enterDetailView(view) {
   detailReturnScreen = activeScreen === "library" ? "library" : "list";
   if (activeScreen === "list") listScrollPositions.set(activeFeed, $("main").scrollTop);
   activeScreen = "detail";
   $("main").scrollTop = 0;
   $("library").hidden = true;
+  $("stories").hidden = true;
+  $("feeds").hidden = true;
+  $("discussion").hidden = view !== "discussion";
+  $("articleReader").hidden = view !== "articleReader";
   $("openLibrary").classList.remove("active");
   updateHeaderVisibility();
 }
 
 function showList(restoreScroll = true) {
+  beginNavigation();
   activeScreen = "list";
+  setNotice(feedNotice.text, feedNotice.type);
+  setLoading(fetchingFeed, t("fetching"));
   $("stories").hidden = false;
   $("discussion").hidden = true;
   $("articleReader").hidden = true;
@@ -734,7 +773,7 @@ function createBookmarkButton(story) {
   return button;
 }
 
-function createDetailActions(story) {
+function createDetailActions(story, target) {
   const actions = document.createElement("div");
   actions.className = "detail-actions";
   const bookmark = document.createElement("button");
@@ -743,23 +782,36 @@ function createDetailActions(story) {
   const bookmarkIcon = createActionIcon("bookmark");
   bookmarkIcon.classList.add("bookmark-shape");
   bookmark.append(bookmarkIcon, createTextElement("span", t("bookmark")));
-  bookmark.addEventListener("click", () => toggleBookmark(story));
+  bookmark.addEventListener("click", () => toggleBookmark(story, target));
   const note = document.createElement("button");
   note.type = "button";
   note.append(createActionIcon("note"), createTextElement("span", t("note")));
-  note.addEventListener("click", () => openNoteEditor(story));
+  note.addEventListener("click", () => openNoteEditor(story, target));
   actions.append(bookmark, note);
   syncBookmarkButton(bookmark, String(story.id));
   return actions;
 }
 
-async function toggleBookmark(story) {
+function saveBookmark(item, target) {
+  // Bind follow-up content only to a record created by this reading session.
+  // A duplicate save from a stale window must never adopt someone else's record.
+  const pending = readingLibrary.save(item, {
+    ifAbsent: true,
+    onCreate(saved) { if (target) target.saved = saved; }
+  });
+  if (target) target.pending = pending;
+  return pending;
+}
+
+async function toggleBookmark(story, target) {
   try {
     const id = String(story.id);
     const existing = savedById.get(id);
     if (existing) {
-      if (existing.note && !confirm(t("confirmRemoveNote"))) return;
-      await readingLibrary.remove(id);
+      const latest = await readingLibrary.get(id);
+      if (!sameLibraryRecord(existing, latest)) throw new LibraryConflictError();
+      if (latest.note && !confirm(t("confirmRemoveNote"))) return;
+      await readingLibrary.remove(id, { expected: latest });
       showToast(t("bookmarkRemoved"));
     } else {
       const translatedTitle = story._translatedTitle || document.querySelector(`[data-story-id="${id}"]`)?.textContent || "";
@@ -767,12 +819,15 @@ async function toggleBookmark(story) {
         translatedTitle: translatedTitle === story.title ? "" : translatedTitle,
         excerpt: story._libraryExcerpt || htmlToText(story.text || "")
       });
-      await readingLibrary.save(item);
+      await saveBookmark(item, target);
       showToast(t("bookmarkedLocal"));
     }
     await refreshLibraryState(true);
   } catch (error) {
-    showToast(t("bookmarkFailed", { error: localizeBackendError(error.message) }));
+    if (error instanceof LibraryConflictError) {
+      await refreshLibraryState(true);
+      showToast(t("bookmarkChanged"));
+    } else showToast(t("bookmarkFailed", { error: localizeBackendError(error.message) }));
   }
 }
 
@@ -802,18 +857,21 @@ async function refreshLibraryState(changed = false) {
   if (chatScope === "library" && $("chatDrawer").classList.contains("open")) renderChat();
 }
 
-async function enrichSavedItem(story) {
-  const id = String(story.id);
-  if (!savedById.has(id)) return;
-  await readingLibrary.update(id, {
-    translatedTitle: story._translatedTitle || savedById.get(id).translatedTitle,
-    excerpt: story._libraryExcerpt || savedById.get(id).excerpt
-  });
+async function enrichSavedItem(story, target) {
+  if (target.pending) await target.pending.catch(() => {});
+  const saved = target.saved;
+  if (!saved || (story.url && story.url !== saved.url)) return;
+  const patch = {};
+  if (story._translatedTitle) patch.translatedTitle = story._translatedTitle;
+  if (story._libraryExcerpt) patch.excerpt = story._libraryExcerpt;
+  await readingLibrary.update(saved.id, patch, { ifPresent: true, expected: saved });
   await refreshLibraryState(true);
 }
 
 async function openLibrary() {
+  const run = beginNavigation();
   await refreshLibraryState();
+  if (run !== detailRun) return;
   activeScreen = "library";
   $("stories").hidden = true;
   $("discussion").hidden = true;
@@ -825,6 +883,7 @@ async function openLibrary() {
   $("main").scrollTop = 0;
   updateHeaderVisibility();
   await renderLibrary();
+  if (run !== detailRun) return;
   setReadingContext("library-view", t("library"), buildLibraryContext(libraryItems));
 }
 
@@ -893,54 +952,95 @@ function openSavedItem(item) {
 }
 
 async function openSavedDiscussion(item) {
+  const run = beginNavigation();
   try {
     setLoading(true, t("fetchingPost"));
     const story = await fetchJson(`${API}/item/${item.id}.json`);
+    if (run !== detailRun) return;
     if (!story || story.deleted || story.dead) throw new Error(t("postUnavailable"));
     story._translatedTitle = item.translatedTitle;
     story._libraryExcerpt = item.excerpt;
-    await openDiscussion(story);
+    await openDiscussion(story, run, item);
   } catch (error) {
-    setNotice(t("discussionFailed", { error: localizeBackendError(error.message) }), "error");
+    if (run === detailRun) setNotice(t("discussionFailed", { error: localizeBackendError(error.message) }), "error");
   } finally {
-    setLoading(false);
+    if (run === detailRun) setLoading(false);
   }
 }
 
-async function openNoteEditor(source) {
+async function openNoteEditor(source, target) {
+  const run = ++noteOpenRun;
   try {
     let item = savedById.get(String(source.id));
-    if (!item) {
-      const story = source.url !== undefined && source.by !== undefined ? source : libraryItemToStory(source);
-      item = await readingLibrary.save(libraryItemFromStory(story, {
-        translatedTitle: story._translatedTitle || "",
-        excerpt: story._libraryExcerpt || htmlToText(story.text || "")
-      }));
+    if (item) {
+      const latest = await readingLibrary.get(item.id);
+      if (!sameLibraryRecord(item, latest)) throw new LibraryConflictError();
+      item = latest;
+    } else {
+      // An unsaved HN post is still a story even without an external URL.
+      // A library card that disappeared must not recreate a deleted bookmark.
+      if (source.discussionUrl) throw new LibraryConflictError();
+      item = await saveBookmark(libraryItemFromStory(source, {
+        translatedTitle: source._translatedTitle || "",
+        excerpt: source._libraryExcerpt || htmlToText(source.text || "")
+      }), target);
       await refreshLibraryState(true);
-      showToast(t("savedAddNote"));
+      if (run === noteOpenRun) showToast(t("savedAddNote"));
     }
-    noteTargetId = String(item.id);
+    // An earlier save may complete after navigation or after another note opened.
+    if (run !== noteOpenRun) return;
+    noteTarget = item;
+    $("saveNote").disabled = false;
+    $("noteError").textContent = "";
+    $("noteError").hidden = true;
     $("noteTitle").textContent = item.translatedTitle || item.title;
     $("noteText").value = item.note || "";
     updateNoteCount();
     $("noteDialog").showModal();
     requestAnimationFrame(() => $("noteText").focus());
   } catch (error) {
-    showToast(t("noteOpenFailed", { error: localizeBackendError(error.message) }));
+    if (run !== noteOpenRun) return;
+    if (error instanceof LibraryConflictError) {
+      await refreshLibraryState(true);
+      showToast(t("bookmarkChanged"));
+    } else showToast(t("noteOpenFailed", { error: localizeBackendError(error.message) }));
   }
+}
+
+function showNoteWarning(message) {
+  if (!$("noteDialog").open) return showToast(message);
+  $("noteError").textContent = message;
+  $("noteError").hidden = false;
 }
 
 async function saveNoteFromDialog(event) {
   if (event.submitter?.id !== "saveNote") return;
   event.preventDefault();
-  if (!noteTargetId) return;
+  const expected = noteTarget;
+  if (!expected || $("saveNote").disabled) return;
+  const submitted = $("noteText").value;
+  $("saveNote").disabled = true;
+  let saved;
   try {
-    await readingLibrary.update(noteTargetId, { note: $("noteText").value });
-    $("noteDialog").close();
-    await refreshLibraryState(true);
-    showToast(t("noteSaved"));
+    saved = await readingLibrary.update(expected.id, { note: submitted }, { expected });
   } catch (error) {
-    showToast(t("noteSaveFailed", { error: localizeBackendError(error.message) }));
+    if (noteTarget !== expected) return;
+    showNoteWarning(error instanceof LibraryConflictError
+      ? t("noteConflict") : t("noteSaveFailed", { error: localizeBackendError(error.message) }));
+    return;
+  } finally {
+    if (noteTarget === expected) $("saveNote").disabled = false;
+  }
+  if (noteTarget !== expected) return;
+  noteTarget = saved;
+  $("noteError").hidden = true;
+  const hasNewDraft = $("noteText").value !== submitted;
+  if (!hasNewDraft) $("noteDialog").close();
+  try {
+    await refreshLibraryState(true);
+    if (!hasNewDraft) showToast(t("noteSaved"));
+  } catch {
+    if (noteTarget === saved) showNoteWarning(t("noteSavedRefreshFailed"));
   }
 }
 
@@ -971,6 +1071,7 @@ function setReadingContext(key, label, text) {
 }
 
 function updateListReadingContext() {
+  if (activeScreen !== "list") return;
   const text = stories.map((story, index) => `${index + 1}. ${story._translatedTitle || story.title}\n${t("originalTitle", { title: story.title })}\n${t("points", { count: story.score || 0 })}, ${t("comments", { count: story.descendants || 0 })}, ${safeDomain(story.url || "https://news.ycombinator.com")}`).join("\n\n");
   setReadingContext(`list:${activeFeed}`, t("currentList"), text);
 }
@@ -1096,16 +1197,17 @@ function showToast(message) {
   toastTimer = setTimeout(() => { $("toast").hidden = true; }, 1800);
 }
 
-async function translateWithProgress(texts, label, maxItems) {
+async function translateWithProgress(texts, label, maxItems, { detail, feed } = {}) {
   if (!texts.length) return [];
-  const run = startProgress(label, texts.length);
+  const run = feed !== undefined && activeScreen !== "list" ? null : startProgress(label, texts.length);
+  const isCurrent = () => (detail === undefined || detail === detailRun) && (feed === undefined || feed === feedRun);
   const batches = [];
   for (let start = 0; start < texts.length;) {
     const items = [];
     let characters = 0;
     while (start < texts.length && items.length < maxItems) {
       const next = texts[start];
-      if (items.length && characters + next.length > 3500) break;
+      if (items.length && characters + next.length > TRANSLATION_BATCH_LIMIT) break;
       items.push(next);
       characters += next.length;
       start++;
@@ -1119,7 +1221,7 @@ async function translateWithProgress(texts, label, maxItems) {
   let failure = null;
   try {
     const worker = async () => {
-      while (!failure) {
+      while (!failure && isCurrent()) {
         const index = nextBatch++;
         if (index >= batches.length) return;
         const batch = batches[index];
@@ -1135,7 +1237,7 @@ async function translateWithProgress(texts, label, maxItems) {
     };
     const workerCount = Math.min(TRANSLATION_CONCURRENCY, batches.length);
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
-    finishProgress(run, label, texts.length);
+    if (isCurrent() && run !== null) finishProgress(run, label, texts.length);
     return batchResults.flat();
   } catch (error) {
     hideProgress(run);
@@ -1184,10 +1286,15 @@ function matchesTopics(title) {
 
 function htmlToText(html) {
   const documentNode = new DOMParser().parseFromString(html, "text/html");
-  const blocks = [...documentNode.body.querySelectorAll("p,li,blockquote,pre")]
-    .map((node) => node.textContent.replace(/\s+/g, " ").trim())
-    .filter(Boolean);
-  return (blocks.length ? blocks.join("\n\n") : documentNode.body.textContent).trim();
+  // HN often starts with bare text and inline links, then uses <p> for later paragraphs.
+  const body = documentNode.body;
+  body.querySelectorAll("script,style,noscript").forEach((node) => node.remove());
+  body.querySelectorAll("br").forEach((node) => node.replaceWith("\n"));
+  body.querySelectorAll("p,li,blockquote,pre").forEach((node) => {
+    node.before("\n\n");
+    node.after("\n\n");
+  });
+  return body.textContent.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function safeDomain(url) {
@@ -1202,10 +1309,10 @@ function relativeTime(timestamp) {
   return t("daysAgo", { count: t.number(Math.floor(seconds / 86400)) });
 }
 
-function localizeBackendError(message) {
+function localizeBackendError(message, fallback = "translateFailed") {
   const text = String(message || "");
   if (t.locale === "zh-CN" || t.locale === "zh-TW" || !/[\u3400-\u9fff]/.test(text)) return text;
-  return t("translateFailed");
+  return text.match(/\bHTTP\s+\d{3}\b/i)?.[0] || t(fallback);
 }
 
 function createTextElement(tag, text) {

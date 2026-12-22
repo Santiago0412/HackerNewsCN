@@ -2,7 +2,7 @@ import { cacheKey, TranslationCache } from "./lib/cache.js";
 import { translateBatchResilient, askQuestion, PROMPT_VERSION } from "./lib/providers.js";
 import { ensureInstallId } from "./lib/install-id.js";
 import { DEFAULT_SETTINGS, normalizeSettings, toContentSettings } from "./lib/settings.js";
-import { articlePageNeedsInteraction, validateArticleUrl } from "./lib/article.js";
+import { articleIsReadable, extractArticleDocument, sameArticleUrl, validateArticleUrl } from "./lib/article.js";
 import { createTranslator } from "./lib/ui-i18n.js";
 import { extensionApi as chrome, configureSidebar, restrictStorageAccess } from "./lib/browser.js";
 
@@ -20,6 +20,11 @@ chrome.runtime.onInstalled.addListener(async () => {
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === "OPEN_OPTIONS") {
+    chrome.runtime.openOptionsPage().then(() => sendResponse({ ok: true }))
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
   if (message?.type === "GET_PUBLIC_SETTINGS") {
     getPublicSettings().then((publicSettings) => sendResponse({ ok: true, settings: publicSettings }))
       .catch((error) => sendResponse({ ok: false, error: error.message }));
@@ -46,12 +51,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
   if (message?.type === "FETCH_ARTICLE") {
     fetchArticle(message.url).then((article) => sendResponse({ ok: true, ...article }))
-      .catch((error) => sendResponse({ ok: false, error: error.message }));
+      .catch((error) => sendResponse({ ok: false, error: error.message, terminal: Boolean(error.terminal) }));
     return true;
   }
   if (message?.type === "RENDER_ARTICLE") {
     renderArticleInBackground(message.url).then((article) => sendResponse({ ok: true, ...article }))
-      .catch((error) => sendResponse({ ok: false, error: error.message }));
+      .catch((error) => sendResponse({ ok: false, error: error.message, terminal: Boolean(error.terminal) }));
     return true;
   }
   if (message?.type === "RENDER_ARTICLE_INTERACTIVE") {
@@ -173,7 +178,11 @@ async function fetchArticle(value) {
   } finally {
     clearTimeout(timeout);
   }
-  if (!response.ok) throw new Error(`文章网站返回 HTTP ${response.status}`);
+  if (!response.ok) {
+    const error = new Error(`文章网站返回 HTTP ${response.status}`);
+    error.terminal = [404, 410, 451].includes(response.status);
+    throw error;
+  }
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.includes("text/html") && !contentType.includes("text/plain")) throw new Error("该链接不是可读取的网页文章");
   const html = await response.text();
@@ -188,19 +197,13 @@ async function renderArticleInBackground(value) {
     const tab = await chrome.tabs.create({ url: url.href, active: false });
     tabId = tab.id;
     await waitForTab(tabId, 20000);
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: extractRenderedDocument
-    });
-    const article = results?.[0]?.result;
-    if (!article?.blocks?.length || article.blocks.join("").length < 200) {
-      throw new Error("页面渲染后仍未找到正文，可能需要登录、存在付费墙或阻止自动读取");
-    }
-    if (articlePageNeedsInteraction({ url: article.finalUrl || url.href, title: article.title, text: article.blocks.join(" ") })) {
-      throw new Error("页面需要登录、验证或重新加载");
-    }
-    return article;
+    const deadline = Date.now() + 8000;
+    do {
+      const article = await extractArticleFromTab(tabId);
+      if (articleIsReadable(article)) return await verifyArticleTab(tabId, url, article);
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    } while (Date.now() < deadline);
+    throw new Error("页面渲染后仍未找到正文，可能需要登录、存在付费墙或阻止自动读取");
   } catch (error) {
     if (/Cannot access|permission|host permission/i.test(error.message)) throw new Error("没有该文章网站的读取权限，请重新点击并允许访问");
     throw error;
@@ -212,14 +215,7 @@ async function renderArticleInBackground(value) {
 async function renderArticleInteractively(value) {
   const url = validateArticleUrl(value);
   const matchingTabs = await chrome.tabs.query({ url: `${url.origin}/*` });
-  let tab = matchingTabs.find((candidate) => {
-    try {
-      const candidateUrl = new URL(candidate.url);
-      return candidateUrl.pathname === url.pathname && candidateUrl.search === url.search;
-    } catch {
-      return false;
-    }
-  });
+  let tab = matchingTabs.find((candidate) => sameArticleUrl(url, candidate.url));
 
   if (tab?.id) {
     tab = await chrome.tabs.update(tab.id, { active: true });
@@ -232,25 +228,31 @@ async function renderArticleInteractively(value) {
   const deadline = Date.now() + 120000;
   let lastError;
   while (Date.now() < deadline) {
+    let article;
     try {
-      const article = await extractArticleFromTab(tab.id);
-      const hasUsefulContent = article?.blocks?.length && article.blocks.join("").length >= 200;
-      const hasQueryData = url.hostname !== "data.stackexchange.com" || article.structuredBlockCount > 0;
-      const needsInteraction = articlePageNeedsInteraction({
-        url: article?.finalUrl || url.href,
-        title: article?.title,
-        text: article?.blocks?.join(" ")
-      });
-      if (hasUsefulContent && hasQueryData && !needsInteraction) return article;
+      article = await extractArticleFromTab(tab.id);
     } catch (error) {
       lastError = error;
     }
+    if (articleIsReadable(article)) return verifyArticleTab(tab.id, url, article);
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   if (lastError && /Cannot access|permission|host permission/i.test(lastError.message)) {
     throw new Error("没有该网页的读取权限，请允许访问后重试");
   }
   throw new Error("已打开原网页，但等待验证或正文渲染超时；请在页面完成验证后重试");
+}
+
+// The tab ID can stay the same across documents. Check both the snapshot and
+// any navigation started during extraction before passing text to the reader.
+async function verifyArticleTab(tabId, url, article) {
+  const current = await chrome.tabs.get(tabId);
+  if (!sameArticleUrl(url, article.finalUrl)
+    || (current.url && !sameArticleUrl(url, current.url))
+    || (current.pendingUrl && !sameArticleUrl(url, current.pendingUrl))) {
+    throw Object.assign(new Error("标签页已切换到其他页面，已停止读取。请重新打开原文。"), { terminal: true });
+  }
+  return article;
 }
 
 async function extractActivePage() {
@@ -288,7 +290,7 @@ async function applyActivePageTranslations(tabId, items) {
 async function extractArticleFromTab(tabId) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
-    func: extractRenderedDocument
+    func: extractArticleDocument
   });
   return results?.[0]?.result;
 }
@@ -481,62 +483,4 @@ function waitForTab(tabId, timeoutMs) {
       if (tab.status === "complete") finish();
     }).catch((error) => finish(error));
   });
-}
-
-function extractRenderedDocument() {
-  const supplementalBlocks = [];
-  for (const row of document.querySelectorAll("table tr")) {
-    const cells = [...row.querySelectorAll("th,td")]
-      .map((cell) => (cell.innerText || cell.textContent || "").replace(/\s+/g, " ").trim())
-      .filter(Boolean);
-    if (cells.length >= 2) supplementalBlocks.push(cells.join(" | "));
-  }
-  for (const graph of document.querySelectorAll("svg,canvas,[role=img]")) {
-    const label = graph.getAttribute("aria-label") || graph.getAttribute("title") || graph.textContent || "";
-    const text = label.replace(/\s+/g, " ").trim();
-    if (text.length >= 20) supplementalBlocks.push(text);
-  }
-  if (location.hostname === "data.stackexchange.com") {
-    for (const code of document.querySelectorAll(".CodeMirror-code,textarea")) {
-      const text = (code.value || code.innerText || code.textContent || "").replace(/\s+/g, " ").trim();
-      if (text.length >= 20) supplementalBlocks.push(text);
-    }
-  }
-  const clone = document.body.cloneNode(true);
-  clone.querySelectorAll("script,style,noscript,nav,header,footer,aside,form,svg,canvas,iframe,button,[role=banner],[role=navigation],[aria-hidden=true]").forEach((node) => node.remove());
-  const selectors = ["article", "main", '[role="main"]', '[itemprop="articleBody"]', ".article", ".post", ".post-content", ".entry-content", ".article-content", ".story-content"];
-  const candidates = [...clone.querySelectorAll(selectors.join(","))];
-  for (const node of clone.querySelectorAll("div,section")) {
-    const marker = `${node.id} ${typeof node.className === "string" ? node.className : ""}`;
-    if (/article|post|entry|story|content|main|body/i.test(marker)) candidates.push(node);
-  }
-  const score = (node) => {
-    const textLength = (node.innerText || node.textContent || "").trim().length;
-    const linkLength = [...node.querySelectorAll("a")].reduce((sum, link) => sum + (link.textContent || "").length, 0);
-    const paragraphs = node.querySelectorAll("p").length;
-    return textLength - linkLength * 1.5 + paragraphs * 80;
-  };
-  const root = [...new Set(candidates)].sort((a, b) => score(b) - score(a))[0] || clone;
-  const blocks = [];
-  let total = 0;
-  for (const text of supplementalBlocks) {
-    const clipped = text.slice(0, 3000);
-    if (blocks.includes(clipped) || total + clipped.length > 30000 || blocks.length >= 50) continue;
-    blocks.push(clipped);
-    total += clipped.length;
-  }
-  for (const node of root.querySelectorAll("h1,h2,h3,p,li,blockquote,pre")) {
-    const text = (node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
-    if (text.length < 20 || blocks.includes(text)) continue;
-    const clipped = text.slice(0, 3000);
-    if (total + clipped.length > 30000 || blocks.length >= 50) break;
-    blocks.push(clipped);
-    total += clipped.length;
-  }
-  if (!blocks.length) {
-    const text = (root.innerText || root.textContent || "").replace(/\s+/g, " ").trim().slice(0, 30000);
-    for (let start = 0; start < text.length; start += 2500) blocks.push(text.slice(start, start + 2500));
-  }
-  const title = document.querySelector('meta[property="og:title"]')?.content?.trim() || document.querySelector("h1")?.textContent?.trim() || document.title;
-  return { title, blocks, finalUrl: location.href, structuredBlockCount: supplementalBlocks.length };
 }
